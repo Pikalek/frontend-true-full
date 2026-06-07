@@ -43,8 +43,15 @@ export function LoginScreen() {
       try {
         const response = await fetch("http://localhost:5000/api/auth/login", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ login, password }),
+          headers: { 
+            "Content-Type": "application/json" 
+          },
+          // Передаем deviceName в теле запроса
+          body: JSON.stringify({ 
+            login, 
+            password, 
+            deviceName: navigator.userAgent // Добавляем данные об устройстве
+          }),
         });
 
         const data = await response.json();

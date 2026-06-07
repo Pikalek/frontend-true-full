@@ -1,9 +1,22 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useNavigate } from 'react-router';
-import { 
-  ArrowLeft, ShieldCheck, Lock, Smartphone, 
-  ChevronRight, Mail, AppWindow, Key, CheckCircle, 
-  ShieldAlert, Eye, EyeOff, AlertTriangle, Phone, ChevronDown, Search
+import {
+  ArrowLeft,
+  ShieldCheck,
+  Lock,
+  Smartphone,
+  ChevronRight,
+  Mail,
+  AppWindow,
+  Key,
+  CheckCircle,
+  ShieldAlert,
+  Eye,
+  EyeOff,
+  AlertTriangle,
+  Phone,
+  ChevronDown,
+  Search,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 
@@ -24,9 +37,17 @@ export function SecurityCenterScreen() {
   const navigate = useNavigate();
   const { user, setUser, t } = useApp(); // Добавлен t()
 
-  const [activeTab, setActiveTab] = useState<'main' | 'password' | '2fa_config'>('main');
-  const [is2FA, setIs2FA] = useState(true);
+  const [activeTab, setActiveTab] = useState<
+    'main' | 'password' | '2fa_config'
+  >('main');
+  const [is2FA, setIs2FA] = useState(false);
+  const [isStatusLoaded, setIsStatusLoaded] = useState(false);
   const [method2FA, setMethod2FA] = useState<'sms' | 'app' | 'codes'>('sms');
+  const [isToggling2FA, setIsToggling2FA] = useState(false);
+  const [isVerificationModalOpen, setIsVerificationModalOpen] = useState(false);
+  const [verificationCode, setVerificationCode] = useState('');
+  const [verificationError, setVerificationError] = useState('');
+  const [isVerifyingCode, setIsVerifyingCode] = useState(false);
   const [country, setCountry] = useState(COUNTRIES[0]);
   const [newPass, setNewPass] = useState('');
   const [showPass, setShowPass] = useState(false);
@@ -38,7 +59,13 @@ export function SecurityCenterScreen() {
   const [tempPhone, setTempPhone] = useState('');
 
   const getPasswordStrength = (pass: string) => {
-    if (!pass) return { label: t('Введите пароль'), color: 'bg-gray-200', width: '0%', text: 'text-gray-400' };
+    if (!pass)
+      return {
+        label: t('Введите пароль'),
+        color: 'bg-gray-200',
+        width: '0%',
+        text: 'text-gray-400',
+      };
     let score = 0;
     if (pass.length >= 8) score++;
     if (/[a-z]/.test(pass) && /[A-Z]/.test(pass)) score++;
@@ -47,79 +74,306 @@ export function SecurityCenterScreen() {
 
     switch (score) {
       case 0:
-      case 1: return { label: t('Очень слабый'), color: 'bg-red-500', width: '25%', text: 'text-red-500' };
-      case 2: return { label: t('Слабый'), color: 'bg-orange-400', width: '50%', text: 'text-orange-500' };
-      case 3: return { label: t('Хороший'), color: 'bg-blue-500', width: '75%', text: 'text-blue-500' };
-      case 4: return { label: t('Надежный'), color: 'bg-green-500', width: '100%', text: 'text-green-600' };
-      default: return { label: t('Слабый'), color: 'bg-red-500', width: '25%', text: 'text-red-500' };
+      case 1:
+        return {
+          label: t('Очень слабый'),
+          color: 'bg-red-500',
+          width: '25%',
+          text: 'text-red-500',
+        };
+      case 2:
+        return {
+          label: t('Слабый'),
+          color: 'bg-orange-400',
+          width: '50%',
+          text: 'text-orange-500',
+        };
+      case 3:
+        return {
+          label: t('Хороший'),
+          color: 'bg-blue-500',
+          width: '75%',
+          text: 'text-blue-500',
+        };
+      case 4:
+        return {
+          label: t('Надежный'),
+          color: 'bg-green-500',
+          width: '100%',
+          text: 'text-green-600',
+        };
+      default:
+        return {
+          label: t('Слабый'),
+          color: 'bg-red-500',
+          width: '25%',
+          text: 'text-red-500',
+        };
     }
   };
 
   const filteredCountries = useMemo(() => {
-    return COUNTRIES.filter(c => 
-      c.label.toLowerCase().includes(searchQuery.toLowerCase()) || c.code.includes(searchQuery)
+    return COUNTRIES.filter(
+      (c) =>
+        c.label.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        c.code.includes(searchQuery),
     );
   }, [searchQuery]);
 
   const strength = getPasswordStrength(newPass);
 
+  const fetchSecurityStatus = async () => {
+    const token = localStorage.getItem('authToken');
+    if (!token) return;
+
+    try {
+      const res = await fetch('http://localhost:5000/api/auth/2fa/status', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        console.log('DEBUG: 2FA Status from API:', data);
+        setIs2FA(!!data.twoFactorEnabled);
+        if (data.twoFactorMethod) {
+          setMethod2FA(data.twoFactorMethod as 'sms' | 'app' | 'codes');
+        }
+      }
+    } catch (err) {
+      console.error('Ошибка загрузки статуса 2FA:', err);
+    } finally {
+      setIsStatusLoaded(true);
+    }
+  };
+
+  const activateTwoFactor = async (selectedMethod: 'sms' | 'app' | 'codes') => {
+    if (isToggling2FA) return;
+
+    const token = localStorage.getItem('authToken');
+    if (!token) {
+      alert(t('Необходима авторизация для включения 2FA'));
+      return;
+    }
+
+    setVerificationError('');
+    setMethod2FA(selectedMethod);
+    setIsToggling2FA(true);
+
+    try {
+      const res = await fetch('http://localhost:5000/api/auth/2fa/toggle', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ enabled: true, method: selectedMethod, confirmed: false }),
+      });
+
+      const data = await res.json();
+      console.log('Ответ сервера:', data);
+
+      if (res.ok) {
+        setIs2FA(true);
+        return;
+      }
+
+      if (
+        res.status === 400 &&
+        data?.error?.toString().includes('Подтвердите включение 2FA')
+      ) {
+        setIsVerificationModalOpen(true);
+        setVerificationCode('');
+        setVerificationError('');
+        return;
+      }
+
+      alert(`Не удалось включить 2FA: ${data?.error || t('Произошла ошибка')}`);
+    } catch (err) {
+      console.error('Ошибка включения 2FA:', err);
+      alert(t('Не удалось включить 2FA. Попробуйте позже.'));
+    } finally {
+      setIsToggling2FA(false);
+    }
+  };
+
+  const verifyTwoFactorCode = async () => {
+    if (isVerifyingCode || verificationCode.length < 6) return;
+
+    const token = localStorage.getItem('authToken');
+    if (!token) {
+      setVerificationError(t('Требуется авторизация'));
+      return;
+    }
+
+    setVerificationError('');
+    setIsVerifyingCode(true);
+
+    const payload = {
+      enabled: true,
+      method: method2FA,
+      confirmed: true,
+      code: verificationCode,
+    };
+    console.log('Отправка на сервер:', payload);
+
+    try {
+      const res = await fetch('http://localhost:5000/api/auth/2fa/toggle', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok) {
+        const errorText = await res.text();
+        setVerificationError(
+          errorText || t('Неверный код. Попробуйте еще раз.'),
+        );
+        return;
+      }
+
+      setIs2FA(true);
+      setIsVerificationModalOpen(false);
+      setVerificationCode('');
+      setVerificationError('');
+      alert(t('2FA успешно включена!'));
+    } catch (err) {
+      console.error('Ошибка подтверждения 2FA:', err);
+      setVerificationError(t('Не удалось подтвердить код. Попробуйте позже.'));
+    } finally {
+      setIsVerifyingCode(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchSecurityStatus();
+  }, []);
+
   return (
     <div className="min-h-screen bg-gray-50 max-w-md mx-auto font-sans pb-10 flex flex-col">
       {/* HEADER */}
       <div className="bg-blue-600 p-6 pt-12 flex items-center gap-4 sticky top-0 z-40 shadow-lg shrink-0">
-        <button onClick={() => activeTab === 'main' ? navigate(-1) : setActiveTab('main')} className="p-2 bg-white/20 rounded-full text-white active:scale-90 transition-all">
+        <button
+          onClick={() =>
+            activeTab === 'main' ? navigate(-1) : setActiveTab('main')
+          }
+          className="p-2 bg-white/20 rounded-full text-white active:scale-90 transition-all"
+        >
           <ArrowLeft className="w-5 h-5" />
         </button>
         <h1 className="text-lg font-black text-white uppercase tracking-wider">
-          {activeTab === 'main' ? t('Безопасность') : activeTab === 'password' ? t('Пароль') : t('Настройка 2FA')}
+          {activeTab === 'main'
+            ? t('Безопасность')
+            : activeTab === 'password'
+              ? t('Пароль')
+              : t('Настройка 2FA')}
         </h1>
       </div>
 
       <div className="p-6 space-y-6 flex-1 overflow-y-auto">
         {activeTab === 'main' && (
           <div className="space-y-6 animate-in fade-in duration-300">
-            <div className={`rounded-[32px] p-6 shadow-sm border transition-all duration-700 flex items-center gap-4 ${is2FA ? 'bg-white border-gray-100' : 'bg-red-50 border-red-200 animate-pulse'}`}>
-              <div className={`w-14 h-14 rounded-2xl flex items-center justify-center transition-all ${is2FA ? 'bg-green-50 text-green-500' : 'bg-white text-red-500 shadow-md'}`}>
-                {is2FA ? <ShieldCheck className="w-8 h-8" /> : <ShieldAlert className="w-8 h-8" />}
+            <div
+              className={`rounded-[32px] p-6 shadow-sm border transition-all duration-700 flex items-center gap-4 ${isStatusLoaded ? (is2FA ? 'bg-white border-gray-100' : 'bg-red-50 border-red-200 animate-pulse') : 'bg-gray-50 border-gray-200'}`}
+            >
+              <div
+                className={`w-14 h-14 rounded-2xl flex items-center justify-center transition-all ${isStatusLoaded ? (is2FA ? 'bg-green-50 text-green-500' : 'bg-white text-red-500 shadow-md') : 'bg-gray-100 text-gray-400'}`}
+              >
+                {isStatusLoaded ? (
+                  is2FA ? (
+                    <ShieldCheck className="w-8 h-8" />
+                  ) : (
+                    <ShieldAlert className="w-8 h-8" />
+                  )
+                ) : (
+                  <ShieldCheck className="w-8 h-8" />
+                )}
               </div>
               <div className="text-left">
-                <h2 className="text-lg font-bold text-gray-900 leading-tight">{is2FA ? t('Аккаунт защищен') : t('Аккаунт уязвим')}</h2>
-                <p className="text-xs text-gray-500">{is2FA ? t('Все протоколы активны') : t('Включите 2FA защиту')}</p>
+                <h2 className="text-lg font-bold text-gray-900 leading-tight">
+                  {isStatusLoaded
+                    ? is2FA
+                      ? t('Аккаунт защищен')
+                      : t('Аккаунт уязвим')
+                    : t('Загрузка статуса...')}
+                </h2>
+                <p className="text-xs text-gray-500">
+                  {isStatusLoaded
+                    ? is2FA
+                      ? t('Все протоколы активны')
+                      : t('Включите 2FA защиту')
+                    : t('Получаем состояние защиты')}
+                </p>
               </div>
             </div>
 
             <div className="space-y-3">
-              <button onClick={() => setActiveTab('password')} className="w-full p-5 bg-white border border-gray-100 rounded-[28px] flex items-center justify-between active:scale-[0.98] transition-all shadow-sm">
+              <button
+                onClick={() => setActiveTab('password')}
+                className="w-full p-5 bg-white border border-gray-100 rounded-[28px] flex items-center justify-between active:scale-[0.98] transition-all shadow-sm"
+              >
                 <div className="flex items-center gap-4">
-                  <div className="w-10 h-10 bg-blue-50 rounded-xl flex items-center justify-center text-blue-600"><Lock className="w-5 h-5" /></div>
+                  <div className="w-10 h-10 bg-blue-50 rounded-xl flex items-center justify-center text-blue-600">
+                    <Lock className="w-5 h-5" />
+                  </div>
                   <div className="text-left">
-                    <span className="font-bold text-sm text-gray-800 block">{t('Пароль')}</span>
-                    <span className={`text-[10px] font-bold ${strength.text}`}>{t('Сложность')}: {strength.label}</span>
+                    <span className="font-bold text-sm text-gray-800 block">
+                      {t('Пароль')}
+                    </span>
+                    <span className={`text-[10px] font-bold ${strength.text}`}>
+                      {t('Сложность')}: {strength.label}
+                    </span>
                   </div>
                 </div>
                 <ChevronRight className="w-5 h-5 text-gray-300" />
               </button>
 
-              <button onClick={() => setActiveTab('2fa_config')} className="w-full p-5 bg-white border border-gray-100 rounded-[28px] flex items-center justify-between active:scale-[0.98] transition-all shadow-sm">
+              <button
+                onClick={() => setActiveTab('2fa_config')}
+                className="w-full p-5 bg-white border border-gray-100 rounded-[28px] flex items-center justify-between active:scale-[0.98] transition-all shadow-sm"
+              >
                 <div className="flex items-center gap-4">
-                  <div className="w-10 h-10 bg-blue-50 rounded-xl flex items-center justify-center text-blue-600"><Smartphone className="w-5 h-5" /></div>
+                  <div className="w-10 h-10 bg-blue-50 rounded-xl flex items-center justify-center text-blue-600">
+                    <Smartphone className="w-5 h-5" />
+                  </div>
                   <div className="text-left">
-                    <span className="font-bold text-sm text-gray-800 block">{t('2FA Защита')}</span>
-                    <span className={`text-[9px] font-black uppercase tracking-widest ${is2FA ? 'text-green-600' : 'text-red-500'}`}>{is2FA ? t('Включена') : t('Отключена')}</span>
+                    <span className="font-bold text-sm text-gray-800 block">
+                      {t('2FA Защита')}
+                    </span>
+                    <span
+                      className={`text-[9px] font-black uppercase tracking-widest ${is2FA ? 'text-green-600' : 'text-red-500'}`}
+                    >
+                      {is2FA ? t('Включена') : t('Отключена')}
+                    </span>
                   </div>
                 </div>
                 <ChevronRight className="w-5 h-5 text-gray-300" />
               </button>
 
-              <button onClick={() => { setTempPhone(''); setIsPhoneEditOpen(true); }} className="w-full p-5 bg-white border border-gray-100 rounded-[28px] flex items-center justify-between active:scale-[0.98] transition-all shadow-sm">
+              <button
+                onClick={() => {
+                  setTempPhone('');
+                  setIsPhoneEditOpen(true);
+                }}
+                className="w-full p-5 bg-white border border-gray-100 rounded-[28px] flex items-center justify-between active:scale-[0.98] transition-all shadow-sm"
+              >
                 <div className="flex items-center gap-4 text-left">
-                  <div className="w-10 h-10 bg-blue-50 rounded-xl flex items-center justify-center text-blue-600"><Phone className="w-5 h-5" /></div>
+                  <div className="w-10 h-10 bg-blue-50 rounded-xl flex items-center justify-center text-blue-600">
+                    <Phone className="w-5 h-5" />
+                  </div>
                   <div>
-                    <span className="font-bold text-sm text-gray-800 block">{t('Номер телефона')}</span>
-                    <span className="text-[10px] text-gray-400 font-medium italic">{user.phone}</span>
+                    <span className="font-bold text-sm text-gray-800 block">
+                      {t('Номер телефона')}
+                    </span>
+                    <span className="text-[10px] text-gray-400 font-medium italic">
+                      {user.phone}
+                    </span>
                   </div>
                 </div>
-                <span className="text-[10px] text-blue-600 font-black px-3 py-1 bg-blue-50 rounded-full uppercase">{t('Edit')}</span>
+                <span className="text-[10px] text-blue-600 font-black px-3 py-1 bg-blue-50 rounded-full uppercase">
+                  {t('Edit')}
+                </span>
               </button>
             </div>
           </div>
@@ -128,68 +382,170 @@ export function SecurityCenterScreen() {
         {/* ЭКРАН 2FA */}
         {activeTab === '2fa_config' && (
           <div className="space-y-4 animate-in fade-in slide-in-from-bottom-4 duration-300">
-            <p className="text-[11px] text-center text-gray-400 font-bold uppercase tracking-widest mb-2">{t('Выберите метод входа')}</p>
+            <p className="text-[11px] text-center text-gray-400 font-bold uppercase tracking-widest mb-2">
+              {t('Выберите метод входа')}
+            </p>
             {[
               { id: 'sms', title: t('SMS-код'), desc: user.phone, icon: Mail },
-              { id: 'app', title: t('Authenticator App'), desc: 'Google / Authy', icon: AppWindow, tag: 'NEW' },
-              { id: 'codes', title: t('Резервные коды'), desc: t('8 одноразовых ключей'), icon: Key },
+              {
+                id: 'app',
+                title: t('Authenticator App'),
+                desc: 'Google / Authy',
+                icon: AppWindow,
+                tag: 'NEW',
+              },
+              {
+                id: 'codes',
+                title: t('Резервные коды'),
+                desc: t('8 одноразовых ключей'),
+                icon: Key,
+              },
             ].map((m) => (
-              <button 
+              <button
                 key={m.id}
-                onClick={() => { setMethod2FA(m.id as any); setIs2FA(true); }}
+                onClick={() => activateTwoFactor(m.id as any)}
+                disabled={isToggling2FA}
                 className={`w-full p-5 rounded-[28px] border transition-all flex items-center justify-between ${
-                  is2FA && method2FA === m.id ? 'bg-white border-blue-500 shadow-md scale-[1.02]' : 'bg-white border-gray-100 opacity-60'
-                }`}
+                  method2FA === m.id
+                    ? 'bg-white border-blue-500 shadow-md scale-[1.02]'
+                    : 'bg-white border-gray-100 opacity-60'
+                } ${isToggling2FA ? 'opacity-60 cursor-not-allowed' : ''}`}
               >
                 <div className="flex items-center gap-4 text-left">
-                  <div className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-colors ${is2FA && method2FA === m.id ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-400'}`}>
+                  <div
+                    className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-colors ${method2FA === m.id ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-400'}`}
+                  >
                     <m.icon className="w-6 h-6" />
                   </div>
                   <div>
                     <h4 className="font-bold text-gray-900 text-sm flex items-center gap-2">
-                      {m.title} {m.tag && <span className="text-[8px] bg-blue-600 text-white px-1.5 rounded-md">{m.tag}</span>}
+                      {m.title}{' '}
+                      {m.tag && (
+                        <span className="text-[8px] bg-blue-600 text-white px-1.5 rounded-md">
+                          {m.tag}
+                        </span>
+                      )}
                     </h4>
                     <p className="text-[10px] text-gray-400">{m.desc}</p>
                   </div>
                 </div>
-                {is2FA && method2FA === m.id && <CheckCircle className="w-6 h-6 text-blue-600" />}
+                {method2FA === m.id && (
+                  <CheckCircle className="w-6 h-6 text-blue-600" />
+                )}
               </button>
             ))}
             {is2FA && (
-              <button onClick={() => setIsConfirmModalOpen(true)} className="w-full py-4 text-red-500 font-bold text-[10px] uppercase tracking-widest hover:bg-red-50 rounded-2xl transition-colors mt-2">
+              <button
+                onClick={() => setIsConfirmModalOpen(true)}
+                className="w-full py-4 text-red-500 font-bold text-[10px] uppercase tracking-widest hover:bg-red-50 rounded-2xl transition-colors mt-2"
+              >
                 {t('Отключить защиту')}
               </button>
             )}
-            <button onClick={() => setActiveTab('main')} className="w-full py-4 bg-gray-900 text-white rounded-[20px] font-bold active:scale-95 transition-all mt-4">{t('Готово')}</button>
           </div>
         )}
 
-        {/* ЭКРАН ПАРОЛЯ */}
+        {/* ВЕРИФИКАЦИЯ 2FA */}
+      {isVerificationModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-6">
+          <div className="bg-white rounded-[32px] w-full max-w-sm p-6 shadow-2xl">
+            <div className="text-center">
+              <h3 className="text-xl font-bold text-gray-900 mb-2">
+                {t('Подтвердите 2FA')}
+              </h3>
+              <p className="text-sm text-gray-500 mb-6">
+                {t('Введите 6-значный код из выбранного метода для завершения активации')}
+              </p>
+            </div>
+
+            <div className="flex justify-center mb-4">
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                value={verificationCode}
+                onChange={(e) =>
+                  setVerificationCode(e.target.value.replace(/\D/g, ''))
+                }
+                className="w-full max-w-xs text-center text-3xl tracking-[0.5em] font-black p-4 bg-gray-100 rounded-3xl outline-none border border-gray-200 focus:border-blue-500 transition-all"
+              />
+            </div>
+            {verificationError && (
+              <p className="text-center text-sm text-red-600 mb-4">
+                {verificationError}
+              </p>
+            )}
+            <div className="space-y-3">
+              <button
+                onClick={verifyTwoFactorCode}
+                disabled={verificationCode.length < 6 || isVerifyingCode}
+                className="w-full py-4 bg-blue-600 text-white rounded-[24px] font-bold disabled:opacity-50 disabled:cursor-not-allowed transition-all"
+              >
+                {isVerifyingCode ? t('Проверка...') : t('Подтвердить')}
+              </button>
+              <button
+                onClick={() => {
+                  setIsVerificationModalOpen(false);
+                  setVerificationCode('');
+                  setVerificationError('');
+                }}
+                className="w-full py-4 bg-gray-100 text-gray-700 rounded-[24px] font-bold transition-all"
+              >
+                {t('Отмена')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ЭКРАН ПАРОЛЯ */}
         {activeTab === 'password' && (
           <div className="space-y-4 animate-in fade-in slide-in-from-bottom-4 duration-300">
             <div className="bg-white rounded-[32px] p-6 shadow-sm border border-gray-100 space-y-6">
               <div className="relative text-left">
-                <label className="text-[10px] font-black uppercase text-gray-400 ml-2 mb-2 block">{t('Новый пароль')}</label>
+                <label className="text-[10px] font-black uppercase text-gray-400 ml-2 mb-2 block">
+                  {t('Новый пароль')}
+                </label>
                 <div className="relative">
-                  <input 
-                    type={showPass ? "text" : "password"} 
+                  <input
+                    type={showPass ? 'text' : 'password'}
                     value={newPass}
                     onChange={(e) => setNewPass(e.target.value)}
-                    placeholder={t("Минимум 8 символов")} 
-                    className="w-full p-4 bg-gray-50 rounded-2xl outline-none focus:ring-2 ring-blue-500/20 transition-all font-medium text-gray-900 pr-12" 
+                    placeholder={t('Минимум 8 символов')}
+                    className="w-full p-4 bg-gray-50 rounded-2xl outline-none focus:ring-2 ring-blue-500/20 transition-all font-medium text-gray-900 pr-12"
                   />
-                  <button type="button" onClick={() => setShowPass(!showPass)} className="absolute right-4 top-1/2 -translate-y-1/2 text-gray-400 hover:text-blue-600 transition-colors">
-                    {showPass ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+                  <button
+                    type="button"
+                    onClick={() => setShowPass(!showPass)}
+                    className="absolute right-4 top-1/2 -translate-y-1/2 text-gray-400 hover:text-blue-600 transition-colors"
+                  >
+                    {showPass ? (
+                      <EyeOff className="w-5 h-5" />
+                    ) : (
+                      <Eye className="w-5 h-5" />
+                    )}
                   </button>
                 </div>
                 <div className="mt-4 px-1">
-                  <span className={`text-[9px] font-black uppercase ${strength.text}`}>{t('Надежность')}: {strength.label}</span>
+                  <span
+                    className={`text-[9px] font-black uppercase ${strength.text}`}
+                  >
+                    {t('Надежность')}: {strength.label}
+                  </span>
                   <div className="h-2 w-full bg-gray-100 rounded-full overflow-hidden mt-1.5">
-                    <div className={`h-full transition-all duration-700 ${strength.color}`} style={{ width: strength.width }} />
+                    <div
+                      className={`h-full transition-all duration-700 ${strength.color}`}
+                      style={{ width: strength.width }}
+                    />
                   </div>
                 </div>
               </div>
-              <button onClick={() => setActiveTab('main')} className="w-full py-4 bg-blue-600 text-white rounded-[20px] font-bold shadow-lg shadow-blue-100 active:scale-95 transition-all">{t('Обновить пароль')}</button>
+              <button
+                onClick={() => setActiveTab('main')}
+                className="w-full py-4 bg-blue-600 text-white rounded-[20px] font-bold shadow-lg shadow-blue-100 active:scale-95 transition-all"
+              >
+                {t('Обновить пароль')}
+              </button>
             </div>
           </div>
         )}
@@ -200,16 +556,27 @@ export function SecurityCenterScreen() {
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-sm animate-in fade-in">
           <div className="bg-white w-full max-w-md rounded-t-[40px] p-8 animate-in slide-in-from-bottom-10 max-h-[85vh] flex flex-col shadow-2xl">
             <div className="w-12 h-1.5 bg-gray-200 rounded-full mx-auto mb-6 shrink-0" />
-            <h3 className="text-xl font-black text-center text-gray-900 uppercase tracking-tighter mb-6">{t('Новый номер')}</h3>
-            
+            <h3 className="text-xl font-black text-center text-gray-900 uppercase tracking-tighter mb-6">
+              {t('Новый номер')}
+            </h3>
+
             <div className="space-y-4 overflow-y-auto flex-1 pr-1">
               <div className="relative">
-                <button onClick={() => setShowCountryPicker(!showCountryPicker)} className="w-full flex items-center justify-between bg-gray-50 p-5 rounded-[24px] border border-gray-100 active:bg-white transition-all">
+                <button
+                  onClick={() => setShowCountryPicker(!showCountryPicker)}
+                  className="w-full flex items-center justify-between bg-gray-50 p-5 rounded-[24px] border border-gray-100 active:bg-white transition-all"
+                >
                   <div className="flex items-center gap-3">
-                    <span className="text-2xl leading-none">{country.flag}</span>
-                    <span className="font-bold text-gray-900 text-sm">{country.label} ({country.code})</span>
+                    <span className="text-2xl leading-none">
+                      {country.flag}
+                    </span>
+                    <span className="font-bold text-gray-900 text-sm">
+                      {country.label} ({country.code})
+                    </span>
                   </div>
-                  <ChevronDown className={`w-5 h-5 text-gray-400 transition-transform ${showCountryPicker ? 'rotate-180' : ''}`} />
+                  <ChevronDown
+                    className={`w-5 h-5 text-gray-400 transition-transform ${showCountryPicker ? 'rotate-180' : ''}`}
+                  />
                 </button>
 
                 {showCountryPicker && (
@@ -217,14 +584,34 @@ export function SecurityCenterScreen() {
                     <div className="p-3 border-b border-gray-50 sticky top-0 bg-white z-10">
                       <div className="relative">
                         <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-300" />
-                        <input placeholder={t("Поиск страны...")} value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="w-full pl-9 pr-4 py-2 bg-gray-50 rounded-xl text-sm outline-none" />
+                        <input
+                          placeholder={t('Поиск страны...')}
+                          value={searchQuery}
+                          onChange={(e) => setSearchQuery(e.target.value)}
+                          className="w-full pl-9 pr-4 py-2 bg-gray-50 rounded-xl text-sm outline-none"
+                        />
                       </div>
                     </div>
                     <div className="overflow-y-auto text-left">
                       {filteredCountries.map((c) => (
-                        <button key={c.label + c.code} onClick={() => { setCountry(c); setShowCountryPicker(false); setSearchQuery(''); }} className="w-full flex items-center justify-between px-5 py-4 hover:bg-blue-50 transition-colors">
-                          <div className="flex items-center gap-4"><span>{c.flag}</span><span className="font-bold text-gray-700 text-sm">{c.label}</span></div>
-                          <span className="text-xs font-black text-gray-300">{c.code}</span>
+                        <button
+                          key={c.label + c.code}
+                          onClick={() => {
+                            setCountry(c);
+                            setShowCountryPicker(false);
+                            setSearchQuery('');
+                          }}
+                          className="w-full flex items-center justify-between px-5 py-4 hover:bg-blue-50 transition-colors"
+                        >
+                          <div className="flex items-center gap-4">
+                            <span>{c.flag}</span>
+                            <span className="font-bold text-gray-700 text-sm">
+                              {c.label}
+                            </span>
+                          </div>
+                          <span className="text-xs font-black text-gray-300">
+                            {c.code}
+                          </span>
                         </button>
                       ))}
                     </div>
@@ -233,24 +620,39 @@ export function SecurityCenterScreen() {
               </div>
 
               <div className="bg-gray-50 p-5 rounded-[24px] border border-gray-100 flex items-center focus-within:ring-2 ring-blue-500/10 transition-all">
-                <span className="text-gray-400 font-bold mr-3 border-r border-gray-200 pr-3">{country.code}</span>
-                <input type="tel" value={tempPhone} onChange={(e) => setTempPhone(e.target.value.replace(/\D/g, ''))} placeholder="000 000 00 00" className="w-full bg-transparent outline-none font-bold text-lg text-gray-900 tracking-widest" />
+                <span className="text-gray-400 font-bold mr-3 border-r border-gray-200 pr-3">
+                  {country.code}
+                </span>
+                <input
+                  type="tel"
+                  value={tempPhone}
+                  onChange={(e) =>
+                    setTempPhone(e.target.value.replace(/\D/g, ''))
+                  }
+                  placeholder="000 000 00 00"
+                  className="w-full bg-transparent outline-none font-bold text-lg text-gray-900 tracking-widest"
+                />
               </div>
             </div>
 
             <div className="pt-6 space-y-3 shrink-0">
-              <button 
-                disabled={tempPhone.length < 5} 
-                onClick={() => { 
+              <button
+                disabled={tempPhone.length < 5}
+                onClick={() => {
                   const finalPhone = `${country.code} ${tempPhone}`;
                   setUser({ ...user, phone: finalPhone });
-                  setIsPhoneEditOpen(false); 
-                }} 
+                  setIsPhoneEditOpen(false);
+                }}
                 className={`w-full py-5 rounded-[24px] font-black uppercase tracking-widest text-xs transition-all shadow-lg ${tempPhone.length >= 5 ? 'bg-blue-600 text-white shadow-blue-100 active:scale-95' : 'bg-gray-100 text-gray-300'}`}
               >
                 {t('Подтвердить смену')}
               </button>
-              <button onClick={() => setIsPhoneEditOpen(false)} className="w-full py-4 text-gray-400 font-bold text-xs uppercase tracking-widest">{t('Отмена')}</button>
+              <button
+                onClick={() => setIsPhoneEditOpen(false)}
+                className="w-full py-4 text-gray-400 font-bold text-xs uppercase tracking-widest"
+              >
+                {t('Отмена')}
+              </button>
             </div>
           </div>
         </div>
@@ -260,12 +662,52 @@ export function SecurityCenterScreen() {
       {isConfirmModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-6 bg-black/60 backdrop-blur-sm animate-in fade-in">
           <div className="bg-white w-full rounded-[32px] p-8 text-center animate-in zoom-in-95 shadow-2xl">
-            <div className="w-16 h-16 bg-red-50 text-red-500 rounded-full flex items-center justify-center mx-auto mb-4"><AlertTriangle className="w-8 h-8" /></div>
+            <div className="w-16 h-16 bg-red-50 text-red-500 rounded-full flex items-center justify-center mx-auto mb-4">
+              <AlertTriangle className="w-8 h-8" />
+            </div>
             <h3 className="text-xl font-bold mb-2">{t('Отключить защиту?')}</h3>
-            <p className="text-sm text-gray-500 mb-8">{t('Это сделает ваш аккаунт уязвимым для взлома.')}</p>
+            <p className="text-sm text-gray-500 mb-8">
+              {t('Это сделает ваш аккаунт уязвимым для взлома.')}
+            </p>
             <div className="space-y-3">
-              <button onClick={() => { setIs2FA(false); setIsConfirmModalOpen(false); }} className="w-full py-4 bg-red-500 text-white rounded-2xl font-bold active:scale-95 transition-all">{t('Да, отключить')}</button>
-              <button onClick={() => setIsConfirmModalOpen(false)} className="w-full py-4 bg-gray-100 text-gray-600 rounded-2xl font-bold">{t('Отмена')}</button>
+              <button
+                onClick={async () => {
+                  const token = localStorage.getItem('authToken');
+                  if (!token) return;
+                  try {
+                    const res = await fetch(
+                      'http://localhost:5000/api/auth/2fa/toggle',
+                      {
+                        method: 'POST',
+                        headers: {
+                          Authorization: `Bearer ${token}`,
+                          'Content-Type': 'application/json',
+                        },
+                        body: JSON.stringify({ enabled: false }),
+                      },
+                    );
+                    if (res.ok) {
+                      setIs2FA(false);
+                      setIsConfirmModalOpen(false);
+                    } else {
+                      const errorText = await res.text();
+                      alert(`Не удалось отключить 2FA: ${errorText}`);
+                    }
+                  } catch (err) {
+                    console.error('Ошибка отключения 2FA:', err);
+                    alert('Ошибка отключения 2FA. Попробуйте позже.');
+                  }
+                }}
+                className="w-full py-4 bg-red-500 text-white rounded-2xl font-bold active:scale-95 transition-all"
+              >
+                {t('Да, отключить')}
+              </button>
+              <button
+                onClick={() => setIsConfirmModalOpen(false)}
+                className="w-full py-4 bg-gray-100 text-gray-600 rounded-2xl font-bold"
+              >
+                {t('Отмена')}
+              </button>
             </div>
           </div>
         </div>
