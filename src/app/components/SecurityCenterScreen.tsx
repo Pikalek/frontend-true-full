@@ -42,7 +42,7 @@ export function SecurityCenterScreen() {
   >('main');
   const [is2FA, setIs2FA] = useState(false);
   const [isStatusLoaded, setIsStatusLoaded] = useState(false);
-  const [method2FA, setMethod2FA] = useState<'sms' | 'app' | 'codes'>('sms');
+  const [method2FA, setMethod2FA] = useState<'sms' | 'totp' | 'backup'>('sms');
   const [isToggling2FA, setIsToggling2FA] = useState(false);
   const [isVerificationModalOpen, setIsVerificationModalOpen] = useState(false);
   const [verificationCode, setVerificationCode] = useState('');
@@ -57,6 +57,32 @@ export function SecurityCenterScreen() {
   const [showCountryPicker, setShowCountryPicker] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [tempPhone, setTempPhone] = useState('');
+
+  const [isOtpSetupOpen, setIsOtpSetupOpen] = useState(false);
+  const [otpQrCodeUrl, setOtpQrCodeUrl] = useState('');
+  const [otpVerificationCode, setOtpVerificationCode] = useState('');
+  const [otpVerificationError, setOtpVerificationError] = useState('');
+  const [isOtpVerifying, setIsOtpVerifying] = useState(false);
+  const [backupCodes, setBackupCodes] = useState<string[]>([]);
+  const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
+  const [isBackupActionOpen, setIsBackupActionOpen] = useState(false);
+  const [backupModalView, setBackupModalView] = useState<'view' | 'verify'>(
+    'view',
+  );
+  const [hasExistingCodes, setHasExistingCodes] = useState(false);
+  const [backupCodeInput, setBackupCodeInput] = useState('');
+  const [backupCodeError, setBackupCodeError] = useState('');
+  const [isVerifyingBackupCode, setIsVerifyingBackupCode] = useState(false);
+  const [isGeneratingBackupCodes, setIsGeneratingBackupCodes] = useState(false);
+  const [backupCodesError, setBackupCodesError] = useState('');
+  const [isResettingBackupCodes, setIsResettingBackupCodes] = useState(false);
+  const [resetBackupCodesError, setResetBackupCodesError] = useState('');
+
+  const enabledMethods = user?.enabledMfaMethods ?? [];
+  const isSmsActive = enabledMethods.includes('sms');
+  const isTotpActive = enabledMethods.includes('totp');
+  const isBackupConfigured = enabledMethods.includes('backup');
+  const isBackupActive = isBackupConfigured && hasExistingCodes;
 
   const getPasswordStrength = (pass: string) => {
     if (!pass)
@@ -135,8 +161,20 @@ export function SecurityCenterScreen() {
         console.log('DEBUG: 2FA Status from API:', data);
         setIs2FA(!!data.twoFactorEnabled);
         if (data.twoFactorMethod) {
-          setMethod2FA(data.twoFactorMethod as 'sms' | 'app' | 'codes');
+          setMethod2FA(
+            data.twoFactorMethod === 'backup'
+              ? 'backup'
+              : (data.twoFactorMethod as 'sms' | 'totp'),
+          );
         }
+        setUser({
+          ...user,
+          twoFactorEnabled: data.twoFactorEnabled,
+          twoFactorMethod: data.twoFactorMethod || user.twoFactorMethod,
+          enabledMfaMethods: data.enabledMfaMethods || user.enabledMfaMethods,
+          isSmsEnabled: data.isSmsEnabled ?? user.isSmsEnabled,
+          isOtpEnabled: data.isOtpEnabled ?? user.isOtpEnabled,
+        });
       }
     } catch (err) {
       console.error('Ошибка загрузки статуса 2FA:', err);
@@ -145,8 +183,193 @@ export function SecurityCenterScreen() {
     }
   };
 
-  const activateTwoFactor = async (selectedMethod: 'sms' | 'app' | 'codes') => {
+  const setupOtpAuthenticator = async () => {
     if (isToggling2FA) return;
+
+    const token = localStorage.getItem('authToken');
+    if (!token) {
+      alert(t('Необходима авторизация для включения 2FA'));
+      return;
+    }
+
+    setVerificationError('');
+    setOtpVerificationError('');
+    setMethod2FA('totp');
+    setIsToggling2FA(true);
+
+    try {
+      const res = await fetch('http://localhost:5000/api/auth/2fa/otp/setup', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        alert(
+          `Не удалось создать QR-код: ${data?.error || t('Произошла ошибка')}`,
+        );
+        return;
+      }
+
+      setOtpQrCodeUrl(data.qrCodeUrl);
+      setIsOtpSetupOpen(true);
+    } catch (err) {
+      console.error('Ошибка создания QR-кода 2FA:', err);
+      alert(t('Не удалось создать QR-код. Попробуйте позже.'));
+    } finally {
+      setIsToggling2FA(false);
+    }
+  };
+
+  const generateBackupCodes = async () => {
+    if (isGeneratingBackupCodes) return;
+
+    const token = localStorage.getItem('authToken');
+    if (!token) {
+      alert(t('Необходима авторизация для генерации резервных кодов'));
+      return;
+    }
+
+    setBackupCodesError('');
+    setBackupCodes([]);
+    setIsGeneratingBackupCodes(true);
+
+    try {
+      const res = await fetch(
+        'http://localhost:5000/api/auth/2fa/backup-codes/generate',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+        },
+      );
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || t('Произошла ошибка'));
+      }
+
+      setBackupCodes(data.codes || []);
+      setHasExistingCodes(true);
+      setIsBackupActionOpen(false);
+      setIsBackupModalOpen(true);
+      setMethod2FA('backup');
+      setIs2FA(true);
+      await fetchSecurityStatus();
+      await fetchBackupCodesStatus();
+    } catch (err) {
+      console.error('Ошибка генерации резервных кодов:', err);
+      setBackupCodesError(
+        (err as Error).message || t('Не удалось создать резервные коды'),
+      );
+    } finally {
+      setIsGeneratingBackupCodes(false);
+    }
+  };
+
+  const openBackupActionModal = (view: 'view' | 'verify') => {
+    setBackupModalView(view);
+    setBackupCodeInput('');
+    setBackupCodeError('');
+    setIsBackupActionOpen(true);
+  };
+
+  const handleBackupCodesClick = () => {
+    if (hasExistingCodes) {
+      openBackupActionModal('verify');
+      return;
+    }
+
+    openBackupActionModal('view');
+  };
+
+  const fetchBackupCodesStatus = async () => {
+    const token = localStorage.getItem('authToken');
+    if (!token) return;
+
+    try {
+      const res = await fetch(
+        'http://localhost:5000/api/auth/2fa/backup-codes/status',
+        {
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      if (!res.ok) return;
+
+      const data = await res.json();
+      setHasExistingCodes(Boolean(data.hasExistingCodes));
+    } catch (err) {
+      console.error('Ошибка проверки наличия резервных кодов:', err);
+    }
+  };
+
+  const handleResetBackupCodes = async () => {
+    const token = localStorage.getItem('authToken');
+    if (!token) {
+      alert(t('Необходима авторизация для сброса резервных кодов'));
+      return;
+    }
+
+    const password = window.prompt(
+      t('Введите пароль для сброса резервных кодов'),
+    );
+    if (!password) return;
+
+    setResetBackupCodesError('');
+    setIsResettingBackupCodes(true);
+
+    try {
+      const res = await fetch(
+        'http://localhost:5000/api/auth/2fa/backup-codes/reset',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ password }),
+        },
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || t('Не удалось сбросить резервные коды'));
+      }
+
+      setHasExistingCodes(false);
+      setBackupCodes([]);
+      setBackupCodeInput('');
+      setIsBackupActionOpen(false);
+      await fetchBackupCodesStatus();
+      alert(t('Резервные коды успешно сброшены'));
+    } catch (err) {
+      console.error('Ошибка сброса резервных кодов:', err);
+      setResetBackupCodesError(
+        (err as Error).message || t('Не удалось сбросить резервные коды'),
+      );
+    } finally {
+      setIsResettingBackupCodes(false);
+    }
+  };
+
+  const activateTwoFactor = async (
+    selectedMethod: 'sms' | 'totp' | 'backup',
+  ) => {
+    if (isToggling2FA || (selectedMethod === 'totp' && isTotpActive)) return;
+
+    if (selectedMethod === 'totp') {
+      await setupOtpAuthenticator();
+      return;
+    }
+
+    if (selectedMethod === 'backup') {
+      handleBackupCodesClick();
+      return;
+    }
 
     const token = localStorage.getItem('authToken');
     if (!token) {
@@ -165,7 +388,11 @@ export function SecurityCenterScreen() {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ enabled: true, method: selectedMethod, confirmed: false }),
+        body: JSON.stringify({
+          enabled: true,
+          method: selectedMethod,
+          confirmed: false,
+        }),
       });
 
       const data = await res.json();
@@ -173,6 +400,7 @@ export function SecurityCenterScreen() {
 
       if (res.ok) {
         setIs2FA(true);
+        await fetchSecurityStatus();
         return;
       }
 
@@ -192,6 +420,141 @@ export function SecurityCenterScreen() {
       alert(t('Не удалось включить 2FA. Попробуйте позже.'));
     } finally {
       setIsToggling2FA(false);
+    }
+  };
+
+  const disableTwoFactorMethod = async (method: 'sms' | 'totp' | 'backup') => {
+    const token = localStorage.getItem('authToken');
+    if (!token) {
+      alert(t('Необходима авторизация для отключения метода'));
+      return;
+    }
+
+    if (
+      method === 'backup' &&
+      !window.confirm(t('Вы действительно хотите отключить резервные коды?'))
+    ) {
+      return;
+    }
+
+    setIsToggling2FA(true);
+    try {
+      const res = await fetch('http://localhost:5000/api/auth/2fa/toggle', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ enabled: false, method }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        alert(
+          `Не удалось отключить метод: ${data?.error || t('Произошла ошибка')}`,
+        );
+        return;
+      }
+
+      await fetchSecurityStatus();
+      await fetchBackupCodesStatus();
+      alert(t('Метод успешно отключен'));
+    } catch (err) {
+      console.error('Ошибка отключения метода 2FA:', err);
+      alert(t('Не удалось отключить метод. Попробуйте позже.'));
+    } finally {
+      setIsToggling2FA(false);
+    }
+  };
+
+  const verifyOtpAuthenticator = async () => {
+    if (isOtpVerifying || otpVerificationCode.length < 6) return;
+
+    const token = localStorage.getItem('authToken');
+    if (!token) {
+      setOtpVerificationError(t('Требуется авторизация'));
+      return;
+    }
+
+    setOtpVerificationError('');
+    setIsOtpVerifying(true);
+
+    try {
+      const res = await fetch('http://localhost:5000/api/auth/2fa/otp/verify', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ token: otpVerificationCode }),
+      });
+
+      if (!res.ok) {
+        const errorText = await res.text();
+        setOtpVerificationError(
+          errorText || t('Неверный код. Попробуйте еще раз.'),
+        );
+        return;
+      }
+
+      setIs2FA(true);
+      await fetchSecurityStatus();
+      setIsOtpSetupOpen(false);
+      setOtpQrCodeUrl('');
+      setOtpVerificationCode('');
+      setOtpVerificationError('');
+      alert(t('2FA успешно включена!'));
+    } catch (err) {
+      console.error('Ошибка подтверждения TOTP:', err);
+      setOtpVerificationError(
+        t('Не удалось подтвердить код. Попробуйте позже.'),
+      );
+    } finally {
+      setIsOtpVerifying(false);
+    }
+  };
+
+  const verifyBackupCode = async () => {
+    if (isVerifyingBackupCode || backupCodeInput.trim().length === 0) return;
+
+    const token = localStorage.getItem('authToken');
+    if (!token) {
+      setBackupCodeError(t('Требуется авторизация'));
+      return;
+    }
+
+    setBackupCodeError('');
+    setIsVerifyingBackupCode(true);
+
+    try {
+      const res = await fetch(
+        'http://localhost:5000/api/auth/2fa/backup-code/verify',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ code: backupCodeInput.trim() }),
+        },
+      );
+
+      const data = await res.json();
+      if (!res.ok) {
+        setBackupCodeError(data?.error || t('Неверный код'));
+        return;
+      }
+
+      setIsBackupActionOpen(false);
+      setBackupCodeInput('');
+      alert(t('Резервный код принят'));
+      await fetchSecurityStatus();
+      await fetchBackupCodesStatus();
+    } catch (err) {
+      console.error('Ошибка проверки резервного кода:', err);
+      setBackupCodeError(t('Не удалось проверить код. Попробуйте позже.'));
+    } finally {
+      setIsVerifyingBackupCode(false);
     }
   };
 
@@ -234,6 +597,7 @@ export function SecurityCenterScreen() {
       }
 
       setIs2FA(true);
+      await fetchSecurityStatus();
       setIsVerificationModalOpen(false);
       setVerificationCode('');
       setVerificationError('');
@@ -247,7 +611,10 @@ export function SecurityCenterScreen() {
   };
 
   useEffect(() => {
-    fetchSecurityStatus();
+    void (async () => {
+      await fetchSecurityStatus();
+      await fetchBackupCodesStatus();
+    })();
   }, []);
 
   return (
@@ -388,52 +755,160 @@ export function SecurityCenterScreen() {
             {[
               { id: 'sms', title: t('SMS-код'), desc: user.phone, icon: Mail },
               {
-                id: 'app',
+                id: 'totp',
                 title: t('Authenticator App'),
                 desc: 'Google / Authy',
                 icon: AppWindow,
                 tag: 'NEW',
               },
               {
-                id: 'codes',
+                id: 'backup',
                 title: t('Резервные коды'),
                 desc: t('8 одноразовых ключей'),
                 icon: Key,
               },
-            ].map((m) => (
-              <button
-                key={m.id}
-                onClick={() => activateTwoFactor(m.id as any)}
-                disabled={isToggling2FA}
-                className={`w-full p-5 rounded-[28px] border transition-all flex items-center justify-between ${
-                  method2FA === m.id
-                    ? 'bg-white border-blue-500 shadow-md scale-[1.02]'
-                    : 'bg-white border-gray-100 opacity-60'
-                } ${isToggling2FA ? 'opacity-60 cursor-not-allowed' : ''}`}
-              >
-                <div className="flex items-center gap-4 text-left">
-                  <div
-                    className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-colors ${method2FA === m.id ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-400'}`}
-                  >
-                    <m.icon className="w-6 h-6" />
+            ].map((m) => {
+              const isActive =
+                m.id === 'sms'
+                  ? isSmsActive
+                  : m.id === 'totp'
+                    ? isTotpActive
+                    : isBackupActive;
+              const isConfigured =
+                m.id === 'sms'
+                  ? isSmsActive
+                  : m.id === 'totp'
+                    ? isTotpActive
+                    : isBackupConfigured;
+              const disabledButton = isToggling2FA;
+              const actionLabel = isConfigured
+                ? m.id === 'backup'
+                  ? t('Открыть')
+                  : t('Отключить')
+                : m.id === 'backup'
+                  ? t('Генерировать')
+                  : t('Настроить');
+
+              return (
+                <button
+                  key={m.id}
+                  onClick={() => {
+                    if (m.id === 'sms') {
+                      if (isSmsActive) {
+                        void disableTwoFactorMethod('sms');
+                        return;
+                      }
+                      void activateTwoFactor('sms');
+                      return;
+                    }
+
+                    if (m.id === 'totp') {
+                      if (isTotpActive) {
+                        void disableTwoFactorMethod('totp');
+                        return;
+                      }
+                      void setupOtpAuthenticator();
+                      return;
+                    }
+
+                    if (m.id === 'backup') {
+                      if (isBackupConfigured) {
+                        handleBackupCodesClick();
+                        return;
+                      }
+                      void generateBackupCodes();
+                      return;
+                    }
+                  }}
+                  disabled={disabledButton}
+                  className={`w-full p-5 rounded-[28px] border transition-all duration-200 flex items-center justify-between ${
+                    isActive
+                      ? 'bg-blue-50 border-blue-500 shadow-md hover:border-blue-600'
+                      : 'bg-white border-gray-100 hover:border-blue-200 hover:bg-gray-50'
+                  } ${disabledButton ? 'opacity-50 cursor-not-allowed' : 'hover:-translate-y-0.5'}`}
+                >
+                  <div className="flex items-center gap-4 text-left">
+                    <div
+                      className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-colors ${method2FA === m.id ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-400'}`}
+                    >
+                      <m.icon className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <h4 className="font-bold text-gray-900 text-sm flex items-center gap-2">
+                        {m.title}{' '}
+                        {m.tag && (
+                          <span className="text-[8px] bg-blue-600 text-white px-1.5 rounded-md">
+                            {m.tag}
+                          </span>
+                        )}
+                      </h4>
+                      <p className="text-[10px] text-gray-400">{m.desc}</p>
+                      <p className="text-[10px] text-gray-500 mt-2">
+                        {actionLabel}
+                      </p>
+                      <p
+                        className={`text-[9px] font-black uppercase tracking-widest mt-1 ${isActive ? 'text-blue-600' : 'text-gray-400'}`}
+                      >
+                        {isActive ? t('Активно') : t('Отключено')}
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <h4 className="font-bold text-gray-900 text-sm flex items-center gap-2">
-                      {m.title}{' '}
-                      {m.tag && (
-                        <span className="text-[8px] bg-blue-600 text-white px-1.5 rounded-md">
-                          {m.tag}
-                        </span>
-                      )}
-                    </h4>
-                    <p className="text-[10px] text-gray-400">{m.desc}</p>
-                  </div>
+                  {method2FA === m.id && (
+                    <CheckCircle className="w-6 h-6 text-blue-600" />
+                  )}
+                </button>
+              );
+            })}
+
+            <div className="bg-white border border-gray-100 rounded-[28px] p-5 space-y-4">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <h3 className="text-sm font-bold text-gray-900">
+                    {t('Резервные коды')}
+                  </h3>
+                  <p className="text-[10px] text-gray-500 mt-1">
+                    {hasExistingCodes
+                      ? t(
+                          'У вас есть активные резервные коды. Откройте модалку, чтобы просмотреть или ввести код.',
+                        )
+                      : t(
+                          'Сгенерируйте 8 одноразовых кодов для входа без Authenticator',
+                        )}
+                  </p>
                 </div>
-                {method2FA === m.id && (
-                  <CheckCircle className="w-6 h-6 text-blue-600" />
-                )}
-              </button>
-            ))}
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => {
+                      if (hasExistingCodes) {
+                        handleBackupCodesClick();
+                      } else {
+                        openBackupActionModal('view');
+                      }
+                    }}
+                    disabled={isGeneratingBackupCodes}
+                    className="text-xs uppercase font-black tracking-widest px-4 py-3 bg-blue-600 text-white rounded-[24px] disabled:opacity-50 disabled:cursor-not-allowed hover:bg-blue-700 transition-colors"
+                  >
+                    {hasExistingCodes
+                      ? t('Открыть резервные коды')
+                      : isGeneratingBackupCodes
+                        ? t('Генерация...')
+                        : t('Сгенерировать')}
+                  </button>
+                  {hasExistingCodes && (
+                    <button
+                      onClick={() => void disableTwoFactorMethod('backup')}
+                      className="text-xs uppercase font-black tracking-widest px-4 py-3 bg-red-100 text-red-600 rounded-[24px] hover:bg-red-200 transition-colors"
+                    >
+                      {t('Отключить')}
+                    </button>
+                  )}
+                </div>
+              </div>
+              {backupCodesError ? (
+                <p className="text-[10px] text-red-600">{backupCodesError}</p>
+              ) : null}
+            </div>
+
             {is2FA && (
               <button
                 onClick={() => setIsConfirmModalOpen(true)}
@@ -446,59 +921,322 @@ export function SecurityCenterScreen() {
         )}
 
         {/* ВЕРИФИКАЦИЯ 2FA */}
-      {isVerificationModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-6">
-          <div className="bg-white rounded-[32px] w-full max-w-sm p-6 shadow-2xl">
-            <div className="text-center">
-              <h3 className="text-xl font-bold text-gray-900 mb-2">
-                {t('Подтвердите 2FA')}
-              </h3>
-              <p className="text-sm text-gray-500 mb-6">
-                {t('Введите 6-значный код из выбранного метода для завершения активации')}
-              </p>
-            </div>
+        {isVerificationModalOpen && (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-6">
+            <div className="bg-white rounded-[32px] w-full max-w-sm p-6 shadow-2xl">
+              <div className="text-center">
+                <h3 className="text-xl font-bold text-gray-900 mb-2">
+                  {t('Подтвердите 2FA')}
+                </h3>
+                <p className="text-sm text-gray-500 mb-6">
+                  {t(
+                    'Введите 6-значный код из выбранного метода для завершения активации',
+                  )}
+                </p>
+              </div>
 
-            <div className="flex justify-center mb-4">
-              <input
-                type="text"
-                inputMode="numeric"
-                maxLength={6}
-                value={verificationCode}
-                onChange={(e) =>
-                  setVerificationCode(e.target.value.replace(/\D/g, ''))
-                }
-                className="w-full max-w-xs text-center text-3xl tracking-[0.5em] font-black p-4 bg-gray-100 rounded-3xl outline-none border border-gray-200 focus:border-blue-500 transition-all"
-              />
-            </div>
-            {verificationError && (
-              <p className="text-center text-sm text-red-600 mb-4">
-                {verificationError}
-              </p>
-            )}
-            <div className="space-y-3">
-              <button
-                onClick={verifyTwoFactorCode}
-                disabled={verificationCode.length < 6 || isVerifyingCode}
-                className="w-full py-4 bg-blue-600 text-white rounded-[24px] font-bold disabled:opacity-50 disabled:cursor-not-allowed transition-all"
-              >
-                {isVerifyingCode ? t('Проверка...') : t('Подтвердить')}
-              </button>
-              <button
-                onClick={() => {
-                  setIsVerificationModalOpen(false);
-                  setVerificationCode('');
-                  setVerificationError('');
-                }}
-                className="w-full py-4 bg-gray-100 text-gray-700 rounded-[24px] font-bold transition-all"
-              >
-                {t('Отмена')}
-              </button>
+              <div className="flex justify-center mb-4">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={verificationCode}
+                  onChange={(e) =>
+                    setVerificationCode(e.target.value.replace(/\D/g, ''))
+                  }
+                  className="w-full max-w-xs text-center text-3xl tracking-[0.5em] font-black p-4 bg-gray-100 rounded-3xl outline-none border border-gray-200 focus:border-blue-500 transition-all"
+                />
+              </div>
+              {verificationError && (
+                <p className="text-center text-sm text-red-600 mb-4">
+                  {verificationError}
+                </p>
+              )}
+              <div className="space-y-3">
+                <button
+                  onClick={verifyTwoFactorCode}
+                  disabled={verificationCode.length < 6 || isVerifyingCode}
+                  className="w-full py-4 bg-blue-600 text-white rounded-[24px] font-bold disabled:opacity-50 disabled:cursor-not-allowed transition-all"
+                >
+                  {isVerifyingCode ? t('Проверка...') : t('Подтвердить')}
+                </button>
+                <button
+                  onClick={() => {
+                    setIsVerificationModalOpen(false);
+                    setVerificationCode('');
+                    setVerificationError('');
+                  }}
+                  className="w-full py-4 bg-gray-100 text-gray-700 rounded-[24px] font-bold transition-all"
+                >
+                  {t('Отмена')}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* ЭКРАН ПАРОЛЯ */}
+        {isOtpSetupOpen && (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-6">
+            <div className="bg-white rounded-[32px] w-full max-w-sm p-6 shadow-2xl">
+              <div className="text-center">
+                <h3 className="text-xl font-bold text-gray-900 mb-2">
+                  {t('Настройка Authenticator App')}
+                </h3>
+                <p className="text-sm text-gray-500 mb-6">
+                  {t(
+                    'Сканируйте QR-код в приложении и введите 6-значный код для активации',
+                  )}
+                </p>
+              </div>
+
+              <div className="flex justify-center mb-4">
+                {otpQrCodeUrl ? (
+                  <img
+                    src={otpQrCodeUrl}
+                    alt={t('QR-код для Authenticator App')}
+                    className="w-full max-w-xs rounded-3xl border border-gray-200"
+                  />
+                ) : (
+                  <div className="w-full max-w-xs h-64 bg-gray-100 rounded-3xl flex items-center justify-center text-gray-400 text-sm">
+                    {t('Загрузка QR-кода...')}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex justify-center mb-4">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={otpVerificationCode}
+                  onChange={(e) =>
+                    setOtpVerificationCode(e.target.value.replace(/\D/g, ''))
+                  }
+                  className="w-full max-w-xs text-center text-3xl tracking-[0.5em] font-black p-4 bg-gray-100 rounded-3xl outline-none border border-gray-200 focus:border-blue-500 transition-all"
+                />
+              </div>
+              {otpVerificationError && (
+                <p className="text-center text-sm text-red-600 mb-4">
+                  {otpVerificationError}
+                </p>
+              )}
+              <div className="space-y-3">
+                <button
+                  onClick={verifyOtpAuthenticator}
+                  disabled={otpVerificationCode.length < 6 || isOtpVerifying}
+                  className="w-full py-4 bg-blue-600 text-white rounded-[24px] font-bold disabled:opacity-50 disabled:cursor-not-allowed transition-all"
+                >
+                  {isOtpVerifying ? t('Проверка...') : t('Подтвердить')}
+                </button>
+                <button
+                  onClick={() => {
+                    setIsOtpSetupOpen(false);
+                    setOtpQrCodeUrl('');
+                    setOtpVerificationCode('');
+                    setOtpVerificationError('');
+                  }}
+                  className="w-full py-4 bg-gray-100 text-gray-700 rounded-[24px] font-bold transition-all"
+                >
+                  {t('Отмена')}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {isBackupActionOpen && (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-6">
+            <div className="bg-white rounded-[32px] w-full max-w-sm p-6 shadow-2xl">
+              <div className="text-center mb-5">
+                <h3 className="text-xl font-bold text-gray-900 mb-2">
+                  {t('Резервные коды')}
+                </h3>
+                <p className="text-sm text-gray-500">
+                  {hasExistingCodes
+                    ? t(
+                        'Выберите действие: просмотреть коды или ввести код для проверки',
+                      )
+                    : t(
+                        'Создайте новые резервные коды для входа без Authenticator',
+                      )}
+                </p>
+              </div>
+
+              {backupModalView === 'view' ? (
+                <div className="space-y-4">
+                  {hasExistingCodes ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={backupCodes.length === 0}
+                        onClick={() => {
+                          if (backupCodes.length > 0) {
+                            setIsBackupModalOpen(true);
+                            setIsBackupActionOpen(false);
+                          }
+                        }}
+                        className="w-full py-4 rounded-[24px] font-bold transition-all border border-gray-200 bg-white text-gray-900 disabled:opacity-50 disabled:cursor-not-allowed hover:bg-gray-50"
+                      >
+                        {t('Посмотреть коды')}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setBackupModalView('verify')}
+                        className="w-full py-4 rounded-[24px] font-bold bg-blue-600 text-white transition-all hover:bg-blue-700"
+                      >
+                        {t('Ввести код')}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleResetBackupCodes}
+                        disabled={isResettingBackupCodes}
+                        className="w-full py-4 rounded-[24px] font-bold border border-gray-200 bg-white text-gray-900 transition-all hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {isResettingBackupCodes
+                          ? t('Сброс...')
+                          : t('Сбросить коды')}
+                      </button>
+
+                      {resetBackupCodesError ? (
+                        <p className="text-xs text-red-600">
+                          {resetBackupCodesError}
+                        </p>
+                      ) : null}
+
+                      <p className="text-xs text-gray-500">
+                        {backupCodes.length > 0
+                          ? t(
+                              'Список кодов доступен только сразу после генерации.',
+                            )
+                          : t(
+                              'Коды уже сгенерированы, вы можете ввести любой действующий код.',
+                            )}
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={generateBackupCodes}
+                        disabled={isGeneratingBackupCodes}
+                        className="w-full py-4 rounded-[24px] font-bold bg-blue-600 text-white transition-all hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {isGeneratingBackupCodes
+                          ? t('Генерация...')
+                          : t('Сгенерировать')}
+                      </button>
+                      <p className="text-xs text-gray-500">
+                        {t(
+                          'После генерации вы сможете сохранить коды и использовать их для входа.',
+                        )}
+                      </p>
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setIsBackupActionOpen(false)}
+                    className="w-full py-4 bg-gray-100 text-gray-700 rounded-[24px] font-bold transition-all hover:bg-gray-200"
+                  >
+                    {t('Закрыть')}
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <label className="block text-sm font-medium text-gray-700">
+                    {t('Введите резервный код')}
+                  </label>
+                  <input
+                    type="text"
+                    value={backupCodeInput}
+                    onChange={(e) => {
+                      setBackupCodeInput(e.target.value.toUpperCase());
+                      if (backupCodeError) setBackupCodeError('');
+                    }}
+                    placeholder="XXXX-XXXX"
+                    className="w-full px-4 py-3 border border-gray-300 rounded-2xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  {backupCodeError && (
+                    <p className="text-red-600 text-sm">{backupCodeError}</p>
+                  )}
+                  <button
+                    type="button"
+                    onClick={verifyBackupCode}
+                    disabled={
+                      backupCodeInput.trim().length === 0 ||
+                      isVerifyingBackupCode
+                    }
+                    className="w-full py-4 bg-blue-600 text-white rounded-[24px] font-bold disabled:opacity-50 disabled:cursor-not-allowed transition-all hover:bg-blue-700"
+                  >
+                    {isVerifyingBackupCode ? t('Проверка...') : t('Проверить')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBackupModalView('view');
+                      setBackupCodeInput('');
+                      setBackupCodeError('');
+                    }}
+                    className="w-full py-4 bg-gray-100 text-gray-700 rounded-[24px] font-bold transition-all hover:bg-gray-200"
+                  >
+                    {t('Назад')}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {isBackupModalOpen && (
+          <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-6">
+            <div className="bg-white rounded-[32px] w-full max-w-md p-6 shadow-2xl">
+              <div className="text-center mb-4">
+                <h3 className="text-xl font-bold text-gray-900 mb-2">
+                  {t('Ваши резервные коды')}
+                </h3>
+                <p className="text-sm text-gray-500">
+                  {t(
+                    'Сохраните эти коды в надежном месте, вы не сможете увидеть их снова',
+                  )}
+                </p>
+              </div>
+              <div className="grid gap-3 mb-4">
+                {backupCodes.map((code) => (
+                  <div
+                    key={code}
+                    className="px-4 py-3 bg-gray-100 rounded-3xl text-center font-mono text-sm tracking-widest text-gray-800"
+                  >
+                    {code}
+                  </div>
+                ))}
+              </div>
+              <div className="space-y-3">
+                <button
+                  onClick={async () => {
+                    await navigator.clipboard.writeText(backupCodes.join('\n'));
+                    alert(t('Коды скопированы'));
+                  }}
+                  className="w-full py-4 bg-blue-600 text-white rounded-[24px] font-bold transition-all"
+                >
+                  {t('Скопировать')}
+                </button>
+                <button
+                  onClick={() => {
+                    setIsBackupModalOpen(false);
+                    setBackupCodes([]);
+                  }}
+                  className="w-full py-4 bg-gray-100 text-gray-700 rounded-[24px] font-bold transition-all"
+                >
+                  {t('Закрыть')}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ЭКРАН ПАРОЛЯ */}
         {activeTab === 'password' && (
           <div className="space-y-4 animate-in fade-in slide-in-from-bottom-4 duration-300">
             <div className="bg-white rounded-[32px] p-6 shadow-sm border border-gray-100 space-y-6">

@@ -1,12 +1,18 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
-import { ArrowLeft, Camera, Check, Briefcase, User, Shield, FileText } from 'lucide-react';
+import { ArrowLeft, Camera, Check, Briefcase, User, Shield, FileText, Upload, Loader2, AlertCircle } from 'lucide-react';
 import { useAppContext } from '../../context/AppContext';
 
 export function EditProfileScreen() {
   const navigate = useNavigate();
-  const { user, setUser, lang, translate } = useAppContext();
+  const { user, setUser, fetchUser, lang, translate } = useAppContext();
   const t = (text: string) => translate(text, lang);
+  const [identityForm, setIdentityForm] = useState({
+    inn: '',
+    passportFile: null as File | null,
+  });
+  const [isUploadingIdentity, setIsUploadingIdentity] = useState(false);
+  const [identityError, setIdentityError] = useState('');
 
   // Функция для динамического форматирования ввода телефона по маске +7 (7XX) XXX-XX-XX
   const formatInputPhone = (value: string) => {
@@ -76,6 +82,69 @@ export function EditProfileScreen() {
     navigate(-1);
   };
 
+  const readFileAsDataUrl = (file: File): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new Error('Не удалось прочитать файл'));
+      reader.readAsDataURL(file);
+    });
+  };
+
+  const handleIdentityUpload = async () => {
+    const inn = identityForm.inn.replace(/\D/g, '');
+    setIdentityError('');
+
+    if (inn.length !== 12) {
+      setIdentityError(t('Введите корректный ИИН из 12 цифр'));
+      return;
+    }
+
+    if (!identityForm.passportFile) {
+      setIdentityError(t('Выберите скан паспорта или ID карты'));
+      return;
+    }
+
+    const token = localStorage.getItem('authToken');
+    if (!token) {
+      setIdentityError(t('Необходима авторизация'));
+      return;
+    }
+
+    setIsUploadingIdentity(true);
+
+    try {
+      const passportData = await readFileAsDataUrl(identityForm.passportFile);
+      const response = await fetch('http://localhost:5000/api/auth/update-identity', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ inn, passportData }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        throw new Error(data?.error || 'Не удалось сохранить документы');
+      }
+
+      const refreshedUser = await fetchUser(token);
+      if (!refreshedUser) {
+        setUser({ ...user, isDocumentsVerified: Boolean(data?.isDocumentsVerified) });
+      }
+    } catch (error) {
+      setIdentityError(
+        error instanceof Error
+          ? error.message
+          : t('Сервер недоступен. Попробуйте позже.'),
+      );
+    } finally {
+      setIsUploadingIdentity(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-gray-50 max-w-md mx-auto pb-10">
       {/* Header */}
@@ -134,8 +203,8 @@ export function EditProfileScreen() {
           <div className="flex items-center gap-2 mb-4 text-gray-500 uppercase text-xs font-bold tracking-wider">
             <Shield size={14} /> <span>{t('Верификация')}</span>
           </div>
-          <div className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100">
-            <div className="flex items-center justify-between">
+          <div className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100 space-y-4">
+            <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <div className={`p-2 rounded-lg ${user?.isDocumentsVerified ? 'bg-green-100 text-green-600' : 'bg-gray-100 text-gray-400'}`}>
                   <FileText size={20} />
@@ -147,20 +216,79 @@ export function EditProfileScreen() {
                   </span>
                 </div>
               </div>
-              <button
-                onClick={() => {
-                  setUser({...user, isDocumentsVerified: true});
-                  alert(t('Документы успешно загружены!'));
-                }}
-                className={`text-xs px-4 py-2 rounded-xl font-bold transition-all ${
+              <div
+                className={`text-xs px-4 py-2 rounded-xl font-bold ${
                   user?.isDocumentsVerified
-                  ? 'bg-green-100 text-green-600'
-                  : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
+                    ? 'bg-green-100 text-green-600'
+                    : 'bg-gray-100 text-gray-500'
                 }`}
               >
                 {user?.isDocumentsVerified ? t('Готово') : t('Загрузить')}
-              </button>
+              </div>
             </div>
+
+            {!user?.isDocumentsVerified && (
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold text-gray-400 uppercase">{t('ИИН')}</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={12}
+                    placeholder="000000000000"
+                    className="w-full border-b border-gray-100 py-2 outline-none focus:border-blue-700 transition-colors tracking-wide"
+                    value={identityForm.inn}
+                    onChange={(e) =>
+                      setIdentityForm({
+                        ...identityForm,
+                        inn: e.target.value.replace(/\D/g, '').slice(0, 12),
+                      })
+                    }
+                  />
+                </div>
+
+                <label className="flex items-center justify-between gap-3 rounded-xl border border-dashed border-gray-200 px-4 py-3 text-sm text-gray-600 cursor-pointer hover:border-blue-300 hover:bg-blue-50/40 transition-colors">
+                  <span className="truncate">
+                    {identityForm.passportFile
+                      ? identityForm.passportFile.name
+                      : t('Скан паспорта или ID карты')}
+                  </span>
+                  <Upload size={18} className="shrink-0 text-blue-700" />
+                  <input
+                    type="file"
+                    accept="image/*,.pdf"
+                    className="hidden"
+                    onChange={(e) =>
+                      setIdentityForm({
+                        ...identityForm,
+                        passportFile: e.target.files?.[0] ?? null,
+                      })
+                    }
+                  />
+                </label>
+
+                {identityError && (
+                  <div className="flex items-start gap-2 rounded-xl bg-red-50 px-3 py-2 text-xs text-red-600">
+                    <AlertCircle size={16} className="mt-0.5 shrink-0" />
+                    <span>{identityError}</span>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleIdentityUpload}
+                  disabled={isUploadingIdentity}
+                  className="w-full flex items-center justify-center gap-2 bg-blue-700 text-white py-3 rounded-xl font-semibold hover:bg-blue-800 transition-all disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  {isUploadingIdentity ? (
+                    <Loader2 size={18} className="animate-spin" />
+                  ) : (
+                    <Upload size={18} />
+                  )}
+                  <span>{isUploadingIdentity ? t('Отправка...') : t('Отправить на проверку')}</span>
+                </button>
+              </div>
+            )}
           </div>
         </section>
 
