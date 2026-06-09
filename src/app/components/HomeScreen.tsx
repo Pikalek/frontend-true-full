@@ -24,6 +24,13 @@ export function HomeScreen() {
     return saved ? JSON.parse(saved) : ["1", "2", "3"];
   });
 
+  const getTrustLabel = (score: number) => {
+    if (score >= 85) return { text: t("Надёжный"), tone: "text-green-700 bg-green-50" };
+    if (score >= 70) return { text: t("Нормальный"), tone: "text-blue-700 bg-blue-50" };
+    if (score >= 55) return { text: t("Требует внимания"), tone: "text-yellow-700 bg-yellow-50" };
+    return { text: t("Высокий риск"), tone: "text-red-700 bg-red-50" };
+  };
+
   useEffect(() => {
     localStorage.setItem("favorites", JSON.stringify(favorites));
   }, [favorites]);
@@ -41,6 +48,13 @@ export function HomeScreen() {
       provider.category.toLowerCase().includes(searchQuery.toLowerCase());
     const matchesCategory = !selectedCategory || provider.category === selectedCategory;
     return matchesSearch && matchesCategory;
+  }).sort((a, b) => {
+    const scoreA = a.trustScore ?? 0;
+    const scoreB = b.trustScore ?? 0;
+
+    if (scoreB !== scoreA) return scoreB - scoreA;
+    if ((b.rating ?? 0) !== (a.rating ?? 0)) return (b.rating ?? 0) - (a.rating ?? 0);
+    return (b.ordersCompleted ?? 0) - (a.ordersCompleted ?? 0);
   });
 
   return (
@@ -170,6 +184,9 @@ export function HomeScreen() {
                         {provider.trustScore}%
                       </span>
                     </div>
+                  </div>
+                  <div className={`mt-2 inline-flex rounded-full px-2.5 py-1 text-[10px] font-bold ${getTrustLabel(provider.trustScore).tone}`}>
+                    {getTrustLabel(provider.trustScore).text}
                   </div>
                 </div>
               </div>

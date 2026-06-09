@@ -24,6 +24,7 @@ import { HelpScreen } from "./components/HelpScreen";
 import { SupportChatScreen } from "./components/SupportChatScreen";
 import { ForgotPasswordScreen } from "./components/ForgotPasswordScreen";
 import { EditProfileScreen } from "./components/EditProfileScreen";
+import { AdminScreen } from "./components/AdminScreen";
 
 export const router = createBrowserRouter([
   {
@@ -127,5 +128,9 @@ export const router = createBrowserRouter([
   {
     path: "/order-tracking/:orderId",
     element: <OrderTrackingScreen />,
+  },
+  {
+    path: "/admin",
+    element: <AdminScreen />,
   },
 ]);

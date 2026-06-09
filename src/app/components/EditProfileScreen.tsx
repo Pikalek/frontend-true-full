@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
-import { ArrowLeft, Camera, Check, Briefcase, User, Shield, FileText, Upload, Loader2, AlertCircle } from 'lucide-react';
+import { ArrowLeft, Camera, Check, User, Shield, FileText, Upload, Loader2, AlertCircle } from 'lucide-react';
 import { useAppContext } from '../../context/AppContext';
 
 export function EditProfileScreen() {
@@ -54,10 +54,6 @@ export function EditProfileScreen() {
     name: user?.name || '',
     // Сразу форматируем старый номер при загрузке, если он есть
     phone: user?.phone ? formatInputPhone(user.phone) : '',
-    bio: user?.bio || '',
-    skills: user?.skills || '',
-    category: user?.category || 'Клининг',
-    price: user?.price || '',
   });
 
   // Перехватчик изменения телефона
@@ -68,12 +64,10 @@ export function EditProfileScreen() {
   };
 
   const handleSave = () => {
-    const isProvider = formData.category !== '' && formData.price !== '';
-
     const updatedUser = {
       ...user,
       ...formData,
-      isProvider
+      isProvider: user?.isProvider ?? false,
     };
 
     setUser(updatedUser);
@@ -292,59 +286,6 @@ export function EditProfileScreen() {
           </div>
         </section>
 
-        <section>
-          <div className="flex items-center gap-2 mb-4 text-gray-500 uppercase text-xs font-bold tracking-wider">
-            <Briefcase size={14} /> <span>{t('Профиль специалиста')}</span>
-          </div>
-          <div className="bg-white rounded-2xl p-4 shadow-sm space-y-5 border border-gray-100">
-            <div className="space-y-1">
-              <label className="text-[10px] font-bold text-gray-400 uppercase">{t('Категория')}</label>
-              <select
-                className="w-full border-b border-gray-100 py-2 outline-none bg-transparent focus:border-blue-700 transition-colors"
-                value={formData.category}
-                onChange={(e) => setFormData({ ...formData, category: e.target.value })}
-              >
-                <option value="Сантехник">{t('Сантехник')}</option>
-                <option value="Слесарь">{t('Слесарь')}</option>
-                <option value="Клининг">{t('Клининг')}</option>
-                <option value="Электрик">{t('Электрик')}</option>
-                <option value="Курьер">{t('Курьер')}</option>
-              </select>
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-[10px] font-bold text-gray-400 uppercase">{t('Навыки (через запятую)')}</label>
-              <input
-                type="text"
-                placeholder={t('Сварка, установка окон...')}
-                className="w-full border-b border-gray-100 py-2 outline-none focus:border-blue-700 transition-colors"
-                value={formData.skills}
-                onChange={(e) => setFormData({ ...formData, skills: e.target.value })}
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-[10px] font-bold text-gray-400 uppercase">{t('Опыт работы')}</label>
-              <textarea
-                placeholder={t('Расскажите о себе...')}
-                className="w-full border-b border-gray-100 py-2 outline-none h-20 resize-none focus:border-blue-700 transition-colors text-sm"
-                value={formData.bio}
-                onChange={(e) => setFormData({ ...formData, bio: e.target.value })}
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-[10px] font-bold text-gray-400 uppercase">{t('Цена в час (₸)')}</label>
-              <input
-                type="number"
-                placeholder="5000"
-                className="w-full border-b border-gray-100 py-2 outline-none focus:border-blue-700 transition-colors font-bold text-blue-700"
-                value={formData.price}
-                onChange={(e) => setFormData({ ...formData, price: e.target.value })}
-              />
-            </div>
-          </div>
-        </section>
       </div>
     </div>
   );

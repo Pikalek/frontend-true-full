@@ -11,6 +11,7 @@ import {
   AlertCircle,
   Edit3,
   Camera,
+  ShieldCheck,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 
@@ -231,6 +232,28 @@ export function ProfileScreen() {
             </div>
             <ChevronRight className="w-5 h-5 text-gray-300" />
           </Link>
+
+          {user.role === 'admin' && (
+            <Link
+              to="/admin"
+              className="flex items-center justify-between px-4 py-4 hover:bg-gray-50 transition-colors border-b border-gray-50"
+            >
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 bg-emerald-100 rounded-xl flex items-center justify-center">
+                  <ShieldCheck className="w-5 h-5 text-emerald-700" />
+                </div>
+                <div>
+                  <div className="font-semibold text-gray-900 text-sm">
+                    Админка
+                  </div>
+                  <div className="text-xs text-gray-500">
+                    Панель управления системой
+                  </div>
+                </div>
+              </div>
+              <ChevronRight className="w-5 h-5 text-gray-300" />
+            </Link>
+          )}
 
           <Link
             to="/settings"

@@ -8,6 +8,13 @@ export function FavoritesScreen() {
   const { lang, translate } = useAppContext();
   const t = (text: string) => translate(text, lang);
 
+  const getTrustLabel = (score: number) => {
+    if (score >= 85) return { text: t("Надёжный"), tone: "text-green-700 bg-green-50" };
+    if (score >= 70) return { text: t("Нормальный"), tone: "text-blue-700 bg-blue-50" };
+    if (score >= 55) return { text: t("Требует внимания"), tone: "text-yellow-700 bg-yellow-50" };
+    return { text: t("Высокий риск"), tone: "text-red-700 bg-red-50" };
+  };
+
   // Инициализируем массив ID избранных мастеров из localStorage
   const [favoriteIds, setFavoriteIds] = useState<string[]>(() => {
     const saved = localStorage.getItem("favorites");
@@ -25,7 +32,16 @@ export function FavoritesScreen() {
   };
 
   // Фильтруем мастеров, оставляя только тех, чьи ID есть в списке избранного
-  const favoriteProviders = providers.filter(p => favoriteIds.includes(p.id));
+  const favoriteProviders = providers
+    .filter((p) => favoriteIds.includes(p.id))
+    .sort((a, b) => {
+      const scoreA = a.trustScore ?? 0;
+      const scoreB = b.trustScore ?? 0;
+
+      if (scoreB !== scoreA) return scoreB - scoreA;
+      if ((b.rating ?? 0) !== (a.rating ?? 0)) return (b.rating ?? 0) - (a.rating ?? 0);
+      return (b.ordersCompleted ?? 0) - (a.ordersCompleted ?? 0);
+    });
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -85,6 +101,9 @@ export function FavoritesScreen() {
                     <span className="text-gray-500">
                       {provider.ordersCompleted} {t("заказов")}
                     </span>
+                  </div>
+                  <div className={`mt-2 inline-flex rounded-full px-2.5 py-1 text-[10px] font-bold ${getTrustLabel(provider.trustScore).tone}`}>
+                    {getTrustLabel(provider.trustScore).text}
                   </div>
                 </div>
               </div>

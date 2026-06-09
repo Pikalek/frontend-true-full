@@ -1,15 +1,14 @@
-import { useState, type FormEvent, type MouseEvent } from "react";
+﻿import { useState, type FormEvent, type MouseEvent } from "react";
 import { useParams, useNavigate } from "react-router";
 import { ArrowLeft, CreditCard, Shield, Lock, CheckCircle2 } from "lucide-react";
-import { orders } from "../data/mockData";
 import { useAppContext } from "../../context/AppContext";
 
 export function PaymentScreen() {
   const { orderId } = useParams();
   const navigate = useNavigate();
-  const { lang, translate } = useAppContext();
+  const { lang, translate, ordersList, processCardPayment, processCashPayment } = useAppContext();
   const t = (text: string) => translate(text, lang);
-  const order = orders.find((o) => o.id === orderId);
+  const order = ordersList.find((o) => o.id === orderId);
 
   const [cardData, setCardData] = useState({
     number: "",
@@ -17,6 +16,9 @@ export function PaymentScreen() {
     expiry: "",
     cvv: "",
   });
+  const [paymentMethod, setPaymentMethod] = useState<"card" | "cash">(
+    order?.paymentMethod === "cash" ? "cash" : "card",
+  );
 
   if (!order) {
     return <div>{t("Заказ не найден")}</div>;
@@ -24,7 +26,19 @@ export function PaymentScreen() {
 
   const handleSubmit = (e: FormEvent<HTMLFormElement> | MouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
-    navigate("/app/orders");
+    if (order.paymentMethod === "cash" || order.paymentStatus === "hold") {
+      navigate(`/order-tracking/${orderId}`);
+      return;
+    }
+
+    if (orderId) {
+      if (paymentMethod === "cash") {
+        processCashPayment(orderId);
+      } else {
+        processCardPayment(orderId);
+      }
+    }
+    navigate(`/order-tracking/${orderId}`);
   };
 
   const formatCardNumber = (value: string) => {
@@ -102,9 +116,45 @@ export function PaymentScreen() {
         </div>
       </div>
 
+      {/* Payment Method */}
+      <div className="px-6 pb-4">
+        <div className="bg-white rounded-2xl p-4 shadow-sm">
+          <h3 className="font-semibold text-gray-900 mb-4">{t("Способ оплаты")}</h3>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setPaymentMethod("cash")}
+              className={`py-3 rounded-xl font-semibold border transition-colors ${
+                paymentMethod === "cash"
+                  ? "bg-blue-700 text-white border-blue-700"
+                  : "bg-white text-gray-700 border-gray-200"
+              }`}
+            >
+              {t("Оплата наличными")}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPaymentMethod("card")}
+              className={`py-3 rounded-xl font-semibold border transition-colors ${
+                paymentMethod === "card"
+                  ? "bg-blue-700 text-white border-blue-700"
+                  : "bg-white text-gray-700 border-gray-200"
+              }`}
+            >
+              {t("Оплата картой")}
+            </button>
+          </div>
+          {paymentMethod === "cash" && (
+            <p className="mt-3 text-sm text-gray-600">
+              {t("Оплата произойдет при встрече с исполнителем. Деньги не резервируются.")}
+            </p>
+          )}
+        </div>
+      </div>
+
       {/* Payment Form */}
       <form onSubmit={handleSubmit} className="px-6 space-y-4">
-        <div className="bg-white rounded-2xl p-4 shadow-sm">
+        <div className={`${paymentMethod === "card" ? "block" : "hidden"} bg-white rounded-2xl p-4 shadow-sm`}> 
           <h3 className="font-semibold text-gray-900 mb-4 flex items-center gap-2">
             <CreditCard className="w-5 h-5" />
             {t("Данные карты")}
@@ -204,7 +254,7 @@ export function PaymentScreen() {
           className="w-full bg-blue-700 text-white py-4 rounded-xl font-semibold hover:bg-blue-800 transition-colors shadow-sm flex items-center justify-center gap-2"
         >
           <CheckCircle2 className="w-5 h-5" />
-          {t("Подтвердить оплату")}
+          {paymentMethod === "cash" ? t("Завершить оформление") : t("Подтвердить оплату")}
         </button>
       </div>
     </div>

@@ -24,6 +24,7 @@ interface UserData {
   name: string;
   phone: string;
   email: string;
+  role?: string;
   bio: string;
   skills: string;
   category: string;
@@ -61,8 +62,37 @@ export interface GlobalOrder {
   price: string;
   date: string;
   time: string;
-  status: 'pending' | 'confirmed' | 'in-progress' | 'completed' | 'cancelled';
+  status:
+    | 'pending'
+    | 'confirmed'
+    | 'in-progress'
+    | 'waiting-confirmation'
+    | 'completed'
+    | 'disputed'
+    | 'cancelled';
+  paymentStatus?: 'hold' | 'captured' | 'refunded';
+  paymentMethod?: 'card' | 'cash';
+  paymentGatewayRef?: string;
+  riskLevel?: 'low' | 'medium' | 'high';
   description?: string;
+  paymentHistory?: Array<{
+    id: string;
+    title: string;
+    amount?: string;
+    status: 'hold' | 'captured' | 'refunded';
+    timestamp: string;
+  }>;
+}
+
+export interface AppNotification {
+  id: string;
+  title: string;
+  body: string;
+  type: 'info' | 'success' | 'warning' | 'error';
+  createdAt: string;
+  read: boolean;
+  orderId?: string;
+  actionType?: 'order' | 'payment' | 'dispute' | 'auth' | 'system';
 }
 
 interface AppContextType {
@@ -80,9 +110,19 @@ interface AppContextType {
   ordersList: GlobalOrder[];
   completeOrder: (orderId: string) => void;
   addNewOrder: (orderData: Omit<GlobalOrder, 'id' | 'status'>) => void;
+  processCardPayment: (orderId: string) => void;
+  processCashPayment: (orderId: string) => void;
+  completeService: (orderId: string) => void;
+  confirmEscrowPayment: (orderId: string) => void;
+  openDispute: (orderId: string) => void;
+  refundDispute: (orderId: string) => void;
+  forceCaptureDispute: (orderId: string) => void;
 
   // Экспортируем утилиту ИБ, чтобы ее можно было вызывать из любого экрана через useApp()
   sanitizeInput: (text: string) => string;
+  notifications: AppNotification[];
+  markNotificationRead: (id: string) => void;
+  markAllNotificationsRead: () => void;
 }
 
 const translations: any = {
@@ -112,6 +152,7 @@ const defaultUserData: UserData = {
   name: '',
   phone: '',
   email: '',
+  role: undefined,
   bio: '',
   skills: '',
   category: '',
@@ -135,6 +176,7 @@ const mapApiUserToUserData = (apiUser: any): UserData => ({
   name: apiUser?.name ?? apiUser?.fullName ?? '',
   phone: apiUser?.phone ?? '',
   email: apiUser?.email ?? '',
+  role: apiUser?.role ?? undefined,
   bio: apiUser?.bio ?? '',
   skills: apiUser?.skills ?? '',
   category: apiUser?.category ?? '',
@@ -292,16 +334,253 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     const saved = localStorage.getItem('app_orders_list');
     return saved ? JSON.parse(saved) : mockOrders;
   });
+  const [notifications, setNotifications] = useState<AppNotification[]>(() => {
+    const saved = localStorage.getItem('app_notifications');
+    return saved ? JSON.parse(saved) : [];
+  });
+
+  const pushNotification = (notification: Omit<AppNotification, 'id' | 'createdAt' | 'read'>) => {
+    const item: AppNotification = {
+      id: `n-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      createdAt: new Date().toISOString(),
+      read: false,
+      ...notification,
+    };
+    setNotifications((prev) => {
+      const updated = [item, ...prev].slice(0, 100);
+      localStorage.setItem('app_notifications', JSON.stringify(updated));
+      return updated;
+    });
+  };
+
+  const markNotificationRead = (id: string) => {
+    setNotifications((prev) => {
+      const updated = prev.map((item) => (item.id === id ? { ...item, read: true } : item));
+      localStorage.setItem('app_notifications', JSON.stringify(updated));
+      return updated;
+    });
+  };
+
+  const markAllNotificationsRead = () => {
+    setNotifications((prev) => {
+      const updated = prev.map((item) => ({ ...item, read: true }));
+      localStorage.setItem('app_notifications', JSON.stringify(updated));
+      return updated;
+    });
+  };
 
   const completeOrder = (orderId: string) => {
     setOrdersList((prevOrders) => {
       const updated = prevOrders.map((order) =>
         order.id === orderId
-          ? { ...order, status: 'completed' as const }
+          ? {
+              ...order,
+              status: 'completed' as const,
+            }
           : order,
       );
       localStorage.setItem('app_orders_list', JSON.stringify(updated));
+      pushNotification({
+        title: 'Заказ завершён',
+        body: `Заказ #${orderId} завершён`,
+        type: 'success',
+      });
       return updated;
+    });
+  };
+
+  const updateOrder = (
+    orderId: string,
+    updater: (order: GlobalOrder) => GlobalOrder,
+  ) => {
+    setOrdersList((prevOrders) => {
+      const updated = prevOrders.map((order) =>
+        order.id === orderId ? updater(order) : order,
+      );
+      localStorage.setItem('app_orders_list', JSON.stringify(updated));
+      return updated;
+    });
+  };
+
+  const processCardPayment = (orderId: string) => {
+    updateOrder(orderId, (order) => ({
+      ...order,
+      status: 'in-progress',
+      paymentMethod: 'card',
+      paymentStatus: 'hold',
+      paymentGatewayRef: `auth_${order.id}_${Date.now()}`,
+      paymentHistory: [
+        ...(order.paymentHistory || []),
+        {
+          id: `ph-${Date.now()}`,
+          title: 'Платёж зарезервирован',
+          status: 'hold',
+          timestamp: new Date().toISOString(),
+          },
+        ],
+    }));
+    pushNotification({
+      title: 'Оплата в HOLD',
+      body: `По заказу #${orderId} деньги зарезервированы`,
+      type: 'warning',
+      orderId,
+      actionType: 'payment',
+    });
+  };
+
+  const processCashPayment = (orderId: string) => {
+    updateOrder(orderId, (order) => ({
+      ...order,
+      status: 'in-progress',
+      paymentMethod: 'cash',
+      paymentStatus: undefined,
+      paymentGatewayRef: undefined,
+    }));
+    pushNotification({
+      title: 'Оплата наличными',
+      body: `По заказу #${orderId} оплата будет при встрече`,
+      type: 'info',
+      orderId,
+      actionType: 'payment',
+    });
+  };
+
+  const completeService = (orderId: string) => {
+    updateOrder(orderId, (order) => {
+      if (
+        order.status !== 'in-progress' ||
+        (order.paymentMethod !== 'cash' && order.paymentStatus !== 'hold')
+      ) {
+        return order;
+      }
+
+      return { ...order, status: 'waiting-confirmation' };
+    });
+    pushNotification({
+      title: 'Работа выполнена',
+      body: `Заказ #${orderId} ожидает подтверждения`,
+      type: 'info',
+      orderId,
+      actionType: 'order',
+    });
+  };
+
+  const confirmEscrowPayment = (orderId: string) => {
+    updateOrder(orderId, (order) => {
+      if (order.status !== 'waiting-confirmation') {
+        return order;
+      }
+
+      if (order.paymentMethod === 'cash') {
+        return { ...order, status: 'completed' };
+      }
+
+      if (order.paymentStatus !== 'hold') {
+        return order;
+      }
+
+      return {
+        ...order,
+        status: 'completed',
+        paymentStatus: 'captured',
+        paymentGatewayRef: `cap_${order.paymentGatewayRef ?? order.id}_${Date.now()}`,
+        paymentHistory: [
+          ...(order.paymentHistory || []),
+          {
+            id: `ph-${Date.now()}`,
+            title: 'Платёж списан',
+            status: 'captured',
+            timestamp: new Date().toISOString(),
+          },
+        ],
+      };
+    });
+    pushNotification({
+      title: 'Платёж подтверждён',
+      body: `По заказу #${orderId} деньги списаны`,
+      type: 'success',
+      orderId,
+      actionType: 'payment',
+    });
+  };
+
+  const openDispute = (orderId: string) => {
+    updateOrder(orderId, (order) => {
+      if (
+        !['in-progress', 'waiting-confirmation'].includes(order.status) ||
+        (order.paymentMethod !== 'cash' && order.paymentStatus !== 'hold')
+      ) {
+        return order;
+      }
+
+      return { ...order, status: 'disputed' };
+    });
+    pushNotification({
+      title: 'Открыт спор',
+      body: `По заказу #${orderId} открыт спор`,
+      type: 'warning',
+      orderId,
+      actionType: 'dispute',
+    });
+  };
+
+  const refundDispute = (orderId: string) => {
+    updateOrder(orderId, (order) => {
+      if (order.status !== 'disputed' || order.paymentStatus !== 'hold') {
+        return order;
+      }
+
+      return {
+        ...order,
+        paymentStatus: 'refunded',
+        paymentHistory: [
+          ...(order.paymentHistory || []),
+          {
+            id: `ph-${Date.now()}`,
+            title: 'Возврат по спору',
+            status: 'refunded',
+            timestamp: new Date().toISOString(),
+          },
+        ],
+      };
+    });
+    pushNotification({
+      title: 'Деньги возвращены',
+      body: `По заказу #${orderId} выполнен refund`,
+      type: 'success',
+      orderId,
+      actionType: 'payment',
+    });
+  };
+
+  const forceCaptureDispute = (orderId: string) => {
+    updateOrder(orderId, (order) => {
+      if (order.status !== 'disputed' || order.paymentStatus !== 'hold') {
+        return order;
+      }
+
+      return {
+        ...order,
+        status: 'completed',
+        paymentStatus: 'captured',
+        paymentGatewayRef: `cap_${order.paymentGatewayRef ?? order.id}_${Date.now()}`,
+        paymentHistory: [
+          ...(order.paymentHistory || []),
+          {
+            id: `ph-${Date.now()}`,
+            title: 'Принудительное списание',
+            status: 'captured',
+            timestamp: new Date().toISOString(),
+          },
+        ],
+      };
+    });
+    pushNotification({
+      title: 'Спор закрыт',
+      body: `По заказу #${orderId} деньги переданы исполнителю`,
+      type: 'success',
+      orderId,
+      actionType: 'dispute',
     });
   };
 
@@ -340,7 +619,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         ordersList,
         completeOrder,
         addNewOrder,
+        processCardPayment,
+        processCashPayment,
+        completeService,
+        confirmEscrowPayment,
+        openDispute,
+        refundDispute,
+        forceCaptureDispute,
         sanitizeInput, // Экспортируем функцию санитизации
+        notifications,
+        markNotificationRead,
+        markAllNotificationsRead,
       }}
     >
       {children}

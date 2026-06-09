@@ -1,4 +1,4 @@
-import { useState } from "react";
+﻿import { useState } from "react";
 import { Link } from "react-router";
 import { Calendar, Clock, CheckCircle2, XCircle, Loader, Star, MessageSquare, X } from "lucide-react";
 import { useApp } from "../../context/AppContext"; // Используем актуальный хук useApp
@@ -16,7 +16,21 @@ const sanitizeInput = (text: string): string => {
 
 export function OrdersScreen() {
   // 1. ИЗВЛЕКАЕМ ОБЪЕКТ user ИЗ ГЛОБАЛЬНОГО КОНТЕКСТА ПРИЛОЖЕНИЯ
-  const { lang, translate, t, reviews, addReview, ordersList, user } = useApp();
+  const {
+    lang,
+    translate,
+    t,
+    reviews,
+    addReview,
+    ordersList,
+    user,
+    completeService,
+    confirmEscrowPayment,
+    openDispute,
+    refundDispute,
+    forceCaptureDispute,
+  } = useApp();
+  const userRole = user?.isProvider ? "PROVIDER" : "OWNER";
   const [activeTab, setActiveTab] = useState<"active" | "completed">("active");
 
   // Состояния для управления модальным окном отзыва
@@ -31,10 +45,10 @@ export function OrdersScreen() {
 
   // Фильтруем заказы, которые лежат в контексте (ordersList)
   const activeOrders = (ordersList || []).filter((order) =>
-    ["pending", "confirmed", "in-progress"].includes(order.status)
+    ["pending", "confirmed", "in-progress", "waiting-confirmation", "disputed"].includes(order.status)
   );
   const completedOrders = (ordersList || []).filter((order) =>
-    ["completed", "cancelled"].includes(order.status)
+    ["completed", "cancelled"].includes(order.status) || order.paymentStatus === "refunded"
   );
 
   const displayedOrders = activeTab === "active" ? activeOrders : completedOrders;
@@ -44,7 +58,9 @@ export function OrdersScreen() {
       case "pending": return "bg-yellow-100 text-yellow-800";
       case "confirmed": return "bg-blue-100 text-blue-800";
       case "in-progress": return "bg-purple-100 text-purple-800";
+      case "waiting-confirmation": return "bg-cyan-100 text-cyan-800";
       case "completed": return "bg-green-100 text-green-800";
+      case "disputed": return "bg-orange-100 text-orange-800";
       case "cancelled": return "bg-red-100 text-red-800";
       default: return "bg-gray-100 text-gray-800";
     }
@@ -57,6 +73,8 @@ export function OrdersScreen() {
       case "in-progress": return t("В работе");
       case "completed": return t("Завершён");
       case "cancelled": return t("Отменён");
+      case "waiting-confirmation": return t("Ожидает подтверждения");
+      case "disputed": return t("Спор открыт");
       default: return status;
     }
   };
@@ -66,8 +84,20 @@ export function OrdersScreen() {
       case "pending": return <Loader className="w-4 h-4 animate-spin" />;
       case "confirmed":
       case "completed": return <CheckCircle2 className="w-4 h-4" />;
+      case "waiting-confirmation": return <CheckCircle2 className="w-4 h-4" />;
       case "cancelled": return <XCircle className="w-4 h-4" />;
       default: return null;
+    }
+  };
+
+  const getPaymentLabel = (order: { paymentStatus?: string; paymentMethod?: string }) => {
+    if (order.paymentMethod === "cash") return t("Оплата наличными");
+
+    switch (order.paymentStatus) {
+      case "hold": return "HOLD";
+      case "captured": return "CAPTURED";
+      case "refunded": return "REFUNDED";
+      default: return "NO HOLD";
     }
   };
 
@@ -211,11 +241,52 @@ export function OrdersScreen() {
                   </div>
                 </div>
 
+                <div className="mb-3 flex items-center justify-between rounded-xl bg-gray-50 px-3 py-2 text-xs">
+                  <span className="font-medium text-gray-500">Escrow</span>
+                  <span className={`font-bold ${
+                    order.paymentMethod === "cash"
+                      ? "text-gray-700"
+                      : order.paymentStatus === "hold"
+                      ? "text-blue-700"
+                      : order.paymentStatus === "captured"
+                      ? "text-green-700"
+                      : order.paymentStatus === "refunded"
+                      ? "text-red-700"
+                      : "text-gray-400"
+                  }`}>
+                    {getPaymentLabel(order)}
+                  </span>
+                </div>
+
                 <div className="pt-3 border-t border-gray-100 flex items-center justify-between">
                   <span className="font-bold text-gray-900 text-base">{order.price}</span>
 
                   {order.status === "pending" && (
                     <span className="text-xs text-gray-400 italic">{t("Ожидайте ответа")}</span>
+                  )}
+
+                  {order.status === "pending" && order.paymentMethod === "cash" && (
+                    <span className="ml-2 text-sm bg-gray-100 text-gray-700 px-4 py-2 rounded-xl font-bold">
+                      {t("Оплата наличными")}
+                    </span>
+                  )}
+
+                  {order.status === "pending" && order.paymentMethod !== "cash" && order.paymentStatus !== "hold" && (
+                    <Link
+                      to={`/payment/${order.id}`}
+                      className="ml-2 text-sm bg-blue-700 text-white px-4 py-2 rounded-xl font-bold hover:bg-blue-800 transition-colors"
+                    >
+                      {t("Оплатить")}
+                    </Link>
+                  )}
+
+                  {order.status === "pending" && order.paymentStatus === "hold" && (
+                    <Link
+                      to={`/order-tracking/${order.id}`}
+                      className="ml-2 text-sm bg-blue-50 text-blue-700 px-4 py-2 rounded-xl font-bold hover:bg-blue-100 transition-colors"
+                    >
+                      {t("Отследить")}
+                    </Link>
                   )}
 
                   {order.status === "confirmed" && (
@@ -235,13 +306,56 @@ export function OrdersScreen() {
                     </div>
                   )}
 
-                  {order.status === "in-progress" && (
-                    <Link
-                      to={`/order-tracking/${order.id}`}
-                      className="text-sm text-blue-700 font-semibold"
-                    >
-                      {t("Отследить")}
-                    </Link>
+
+                  {order.status === "in-progress" && (order.paymentStatus === "hold" || order.paymentMethod === "cash") && (
+                    <div className="ml-2 flex flex-wrap justify-end gap-2">
+                      <button
+                        onClick={() => completeService(order.id)}
+                        className={`${userRole === "PROVIDER" ? "inline-flex" : "hidden"} text-sm bg-green-600 text-white px-3 py-2 rounded-xl font-bold hover:bg-green-700 transition-colors`}
+                      >
+                        {t("Работа выполнена")}
+                      </button>
+                      <button
+                        onClick={() => openDispute(order.id)}
+                        className={`${userRole === "OWNER" ? "inline-flex" : "hidden"} text-sm bg-orange-50 text-orange-700 px-3 py-2 rounded-xl font-bold hover:bg-orange-100 transition-colors`}
+                      >
+                        {t("Спор")}
+                      </button>
+                    </div>
+                  )}
+
+                  {order.status === "waiting-confirmation" && userRole === "OWNER" && (
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <button
+                        onClick={() => confirmEscrowPayment(order.id)}
+                        className="text-sm bg-blue-700 text-white px-3 py-2 rounded-xl font-bold hover:bg-blue-800 transition-colors"
+                      >
+                        {t("Подтвердить выполнение")}
+                      </button>
+                      <button
+                        onClick={() => openDispute(order.id)}
+                        className="text-sm bg-orange-50 text-orange-700 px-3 py-2 rounded-xl font-bold hover:bg-orange-100 transition-colors"
+                      >
+                        {t("Спор")}
+                      </button>
+                    </div>
+                  )}
+
+                  {order.status === "disputed" && order.paymentStatus === "hold" && (
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <button
+                        onClick={() => refundDispute(order.id)}
+                        className="text-sm bg-red-50 text-red-700 px-3 py-2 rounded-xl font-bold hover:bg-red-100 transition-colors"
+                      >
+                        Refund
+                      </button>
+                      <button
+                        onClick={() => forceCaptureDispute(order.id)}
+                        className="text-sm bg-green-50 text-green-700 px-3 py-2 rounded-xl font-bold hover:bg-green-100 transition-colors"
+                      >
+                        Force Capture
+                      </button>
+                    </div>
                   )}
 
                   {order.status === "completed" && (

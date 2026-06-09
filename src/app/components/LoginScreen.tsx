@@ -128,8 +128,12 @@ export function LoginScreen() {
     setIsRequestingMfaCode(true);
     setMfaError('');
     try {
+      const endpoint =
+        method === 'backup'
+          ? 'http://localhost:5000/api/auth/2fa/request'
+          : 'http://localhost:5000/api/auth/2fa/request';
       const response = await fetch(
-        'http://localhost:5000/api/auth/2fa/request',
+        endpoint,
         {
           method: 'POST',
           headers: {
@@ -166,7 +170,9 @@ export function LoginScreen() {
       const url =
         selectedMethod === 'backup'
           ? 'http://localhost:5000/api/auth/2fa/backup-code/verify'
-          : 'http://localhost:5000/api/auth/2fa/verify';
+          : selectedMethod === 'totp'
+            ? 'http://localhost:5000/api/auth/2fa/verify-totp'
+            : 'http://localhost:5000/api/auth/2fa/verify-sms';
 
       const response = await fetch(url, {
         method: 'POST',

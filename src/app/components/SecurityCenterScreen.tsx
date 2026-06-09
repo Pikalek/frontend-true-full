@@ -49,7 +49,9 @@ export function SecurityCenterScreen() {
   const [verificationError, setVerificationError] = useState('');
   const [isVerifyingCode, setIsVerifyingCode] = useState(false);
   const [country, setCountry] = useState(COUNTRIES[0]);
+  const [currentPass, setCurrentPass] = useState('');
   const [newPass, setNewPass] = useState('');
+  const [confirmNewPass, setConfirmNewPass] = useState('');
   const [showPass, setShowPass] = useState(false);
 
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
@@ -148,6 +150,58 @@ export function SecurityCenterScreen() {
 
   const strength = getPasswordStrength(newPass);
 
+  const handleChangePassword = async () => {
+    const token = localStorage.getItem('authToken');
+    if (!token) {
+      alert(t('Сессия не найдена'));
+      return;
+    }
+
+    if (!currentPass.trim()) {
+      alert(t('Введите текущий пароль'));
+      return;
+    }
+
+    if (newPass.trim().length < 8) {
+      alert(t('Новый пароль должен быть не короче 8 символов'));
+      return;
+    }
+
+    if (newPass !== confirmNewPass) {
+      alert(t('Пароли не совпадают'));
+      return;
+    }
+
+    try {
+      const res = await fetch('http://localhost:5000/api/auth/change-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          currentPassword: currentPass,
+          newPassword: newPass,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || t('Не удалось обновить пароль'));
+        return;
+      }
+
+      alert(t('Пароль обновлён'));
+      setCurrentPass('');
+      setNewPass('');
+      setConfirmNewPass('');
+      setActiveTab('main');
+    } catch (error) {
+      console.error('Ошибка смены пароля:', error);
+      alert(t('Ошибка сети'));
+    }
+  };
+
   const fetchSecurityStatus = async () => {
     const token = localStorage.getItem('authToken');
     if (!token) return;
@@ -192,6 +246,11 @@ export function SecurityCenterScreen() {
       return;
     }
 
+    const currentPassword = window.prompt(
+      t('Введите текущий пароль для подтверждения операции'),
+    );
+    if (!currentPassword) return;
+
     setVerificationError('');
     setOtpVerificationError('');
     setMethod2FA('totp');
@@ -204,6 +263,7 @@ export function SecurityCenterScreen() {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
         },
+        body: JSON.stringify({ currentPassword }),
       });
 
       const data = await res.json();
@@ -233,6 +293,11 @@ export function SecurityCenterScreen() {
       return;
     }
 
+    const currentPassword = window.prompt(
+      t('Введите текущий пароль для подтверждения операции'),
+    );
+    if (!currentPassword) return;
+
     setBackupCodesError('');
     setBackupCodes([]);
     setIsGeneratingBackupCodes(true);
@@ -246,6 +311,7 @@ export function SecurityCenterScreen() {
             Authorization: `Bearer ${token}`,
             'Content-Type': 'application/json',
           },
+          body: JSON.stringify({ currentPassword }),
         },
       );
 
@@ -377,6 +443,11 @@ export function SecurityCenterScreen() {
       return;
     }
 
+    const currentPassword = window.prompt(
+      t('Введите текущий пароль для подтверждения операции'),
+    );
+    if (!currentPassword) return;
+
     setVerificationError('');
     setMethod2FA(selectedMethod);
     setIsToggling2FA(true);
@@ -390,8 +461,10 @@ export function SecurityCenterScreen() {
         },
         body: JSON.stringify({
           enabled: true,
+          action: 'enable',
           method: selectedMethod,
           confirmed: false,
+          currentPassword,
         }),
       });
 
@@ -430,6 +503,11 @@ export function SecurityCenterScreen() {
       return;
     }
 
+    const currentPassword = window.prompt(
+      t('Введите текущий пароль для подтверждения операции'),
+    );
+    if (!currentPassword) return;
+
     if (
       method === 'backup' &&
       !window.confirm(t('Вы действительно хотите отключить резервные коды?'))
@@ -445,7 +523,12 @@ export function SecurityCenterScreen() {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ enabled: false, method }),
+        body: JSON.stringify({
+          enabled: false,
+          action: 'disable',
+          method,
+          currentPassword,
+        }),
       });
 
       const data = await res.json();
@@ -1242,6 +1325,31 @@ export function SecurityCenterScreen() {
             <div className="bg-white rounded-[32px] p-6 shadow-sm border border-gray-100 space-y-6">
               <div className="relative text-left">
                 <label className="text-[10px] font-black uppercase text-gray-400 ml-2 mb-2 block">
+                  {t('Текущий пароль')}
+                </label>
+                <div className="relative">
+                  <input
+                    type={showPass ? 'text' : 'password'}
+                    value={currentPass}
+                    onChange={(e) => setCurrentPass(e.target.value)}
+                    placeholder={t('Введите текущий пароль')}
+                    className="w-full p-4 bg-gray-50 rounded-2xl outline-none focus:ring-2 ring-blue-500/20 transition-all font-medium text-gray-900 pr-12"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPass(!showPass)}
+                    className="absolute right-4 top-1/2 -translate-y-1/2 text-gray-400 hover:text-blue-600 transition-colors"
+                  >
+                    {showPass ? (
+                      <EyeOff className="w-5 h-5" />
+                    ) : (
+                      <Eye className="w-5 h-5" />
+                    )}
+                  </button>
+                </div>
+              </div>
+              <div className="relative text-left">
+                <label className="text-[10px] font-black uppercase text-gray-400 ml-2 mb-2 block">
                   {t('Новый пароль')}
                 </label>
                 <div className="relative">
@@ -1278,8 +1386,22 @@ export function SecurityCenterScreen() {
                   </div>
                 </div>
               </div>
+              <div className="relative text-left">
+                <label className="text-[10px] font-black uppercase text-gray-400 ml-2 mb-2 block">
+                  {t('Подтвердите новый пароль')}
+                </label>
+                <div className="relative">
+                  <input
+                    type={showPass ? 'text' : 'password'}
+                    value={confirmNewPass}
+                    onChange={(e) => setConfirmNewPass(e.target.value)}
+                    placeholder={t('Повторите новый пароль')}
+                    className="w-full p-4 bg-gray-50 rounded-2xl outline-none focus:ring-2 ring-blue-500/20 transition-all font-medium text-gray-900 pr-12"
+                  />
+                </div>
+              </div>
               <button
-                onClick={() => setActiveTab('main')}
+                onClick={handleChangePassword}
                 className="w-full py-4 bg-blue-600 text-white rounded-[20px] font-bold shadow-lg shadow-blue-100 active:scale-95 transition-all"
               >
                 {t('Обновить пароль')}

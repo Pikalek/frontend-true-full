@@ -60,6 +60,14 @@ export function ProviderProfileScreen() {
   };
 
   const dynamicRating = calculateDynamicRating();
+  const trustWarning =
+    provider.trustScore >= 85
+      ? null
+      : provider.trustScore >= 70
+        ? t('Профиль в зоне внимания')
+        : provider.trustScore >= 55
+          ? t('Есть риски — проверьте детали')
+          : t('Высокий риск, нужна осторожность');
 
   return (
     <div className="min-h-screen bg-gray-50 max-w-md mx-auto">
@@ -144,6 +152,14 @@ export function ProviderProfileScreen() {
           <div className="flex items-center gap-2 text-sm text-green-600 bg-green-50 p-3 rounded-xl">
             <Shield className="w-5 h-5" />
             <span className="font-semibold">{t("Гарантия безопасной сделки")}</span>
+          </div>
+        )}
+        {trustWarning && (
+          <div className={`flex items-center gap-2 text-sm p-3 rounded-xl ${
+            provider.trustScore >= 70 ? 'text-yellow-700 bg-yellow-50' : 'text-red-700 bg-red-50'
+          }`}>
+            <Shield className="w-5 h-5" />
+            <span className="font-semibold">{trustWarning}</span>
           </div>
         )}
       </div>
